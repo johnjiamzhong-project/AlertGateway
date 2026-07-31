@@ -1,6 +1,6 @@
 # AlertGateway 项目记忆
 
-最后更新：2026-07-21
+最后更新：2026-07-31
 
 ## 使用规则
 
@@ -29,7 +29,7 @@ V4L2摄像头采集
 
 ## 当前已确认状态
 
-- Git分支：`master`；当前已推送 HEAD 为 `2938280`（2026-07-19），本地与 `origin/master` 一致；当前工作区另有未提交的 README 与记忆文件更新。
+- Git分支：`test/4k-4ch-performance`；当前 HEAD 为 `39a08d4`（与本地 `master`、`origin/master` 一致）；当前工作区另有未提交的 README、4K 文档、4K 硬解测试脚本和记忆文件更新。
 - `b00d067` 已纳入检测框运动诊断、分析工具、实验配置/报告和对应记忆更新；生产视觉逻辑仍以
   `f3970aa` 为基线，诊断开关默认关闭。后续工作区变更不得直接清理或用 Git 回退覆盖。
 - 本地已有ARM64构建产物 `build/AlertGateway`。
@@ -2221,3 +2221,280 @@ The first automated 12/18 Mbps report was invalid because it used the old AlertG
 - `master` 保留本次多路NPU调度、4K/1080p处理、通用多路管线、公共测试工具和性能文档；主分支不再以ROI实验入口作为默认启动方式。
 - `feature_roi` 保留此前的ROI调试提交及其专用实验入口。ROI通用跟踪/框过滤能力作为现有检测管线的公共能力保留，但ROI候选配置 `config/config_4k_roi_candidate_20260720.json` 和ROI默认 `run.sh` 不进入本次主分支提交。
 - 因当前多路调度代码依赖 `ChannelPipeline`、`FrameBufferPool` 和通道化 `ModelConfig` 等公共基础，本次主分支提交会包含这些基础实现，但不合并ROI分支的独立提交历史。
+
+## 2026-07-22 README 多路推理说明同步
+
+- 已修正 `readme.md` 中多路架构仍标为未完成、`run.sh` 默认双路的过时描述：当前 `run.sh` 默认执行单路 4K 候选验证。
+- README 已新增全局 NPU 调度说明，记录单 RKNN Context、latest-frame mailbox、按通道限频和 Round-Robin 调度，以及四路 1080p 的已验证口径：全局约 28 FPS、每路约 7 FPS 检测、NPU P95 约 27.8 ms，四路编码/RTMP 推流约 30 FPS 且稳定窗口无 `put_fail/out_drop/write_fail`。
+
+## 2026-07-30 四路 4K 纯硬解测试准备
+
+- 用户已确认下一次测试只验证 RK3588S 当前板端 FFmpeg/MPP 组合的四路 H.264 4K@30 纯硬解能力：先单路 30 秒基线，再四个独立 `h264_rkmpp` FFmpeg 进程并发 60 秒；四路输入使用现有两段预编码 4K 文件 A/B（C/D 复用），经用户手动启动的 SRS 以码流复制发布。验收要求每路稳定 >=30 FPS、无软件回退/解码错误/重连，且保留输入 ffprobe、SRS 快照、FFmpeg 日志和板端 CPU/内存证据。
+- 已新增 `docs/4k/四路4K硬解能力测试计划.md` 并加入 4K 文档索引；未启动发布端或板端解码进程，也没有该纯硬解口径的实测结论。
+- 已新增可重复执行入口 `tools/test/run_4k_hwdecode_benchmark.sh`：它以 A/B 两段既有 4K H.264 文件（C/D 复用）发布四个独立 SRS 输入，先执行板端单路 30 秒、再执行四个独立 `h264_rkmpp` null-sink FFmpeg 进程 60 秒，并收集 ffprobe、SRS 快照、板端解码日志和 CPU/内存采样。脚本严格不管理 SRS、不启动 AlertGateway；尚未运行。
+- 2026-07-30 首次执行该纯硬解入口时，`192.168.0.168:1985` API 与 `:1935` RTMP 端口均不可达；脚本在 SRS 前置检查阶段退出，日志目录为 `/tmp/alertgateway_4k_hwdecode_20260730_204113`。未启动任何主机发布端、板端 FFmpeg 解码进程或 AlertGateway，故仍无硬解性能结果；待用户手动恢复 SRS 后重试。
+- SRS 恢复监听后已完成有效的四路 H.264 4K@30 纯硬解实测，日志为 `/tmp/alertgateway_4k_hwdecode_20260730_205437/`。四条 SRS 输入均 active、H.264 3840x2160@30；板端专用 FFmpeg 的单路 30 秒基线明确使用 `h264_rkmpp`，891 帧、最终 31 FPS、`speed=1.03x`，通过。四个独立 `h264_rkmpp` null-sink 进程并发 60 秒的最终帧数为 959/917/978/918，FFmpeg 平均为 17/16/17/16 FPS（总计约 63 FPS），没有软件解码回退或 MPP 初始化错误。因此可验证结论是：当前板卡/驱动/FFmpeg 组合不能以每路 30 FPS 完成四路 4K H.264 纯解码；这已排除 AlertGateway NPU、缩放、叠框和编码，后续应做 2/3/4 路阶梯测试确认并发拐点。测试脚本已改为以 SRS 四路 active/3840x2160 为启动门槛，主机 RTMP ffprobe 仅留证不再阻断，并会在下次采样真正的 FFmpeg 子进程资源。
+- 上述纯硬解测试脚本没有在运行时显式调用定频脚本；但测试后现场核验板端 `rockchip-performance.service=active`，CPU `policy0/policy4/policy6` 与 NPU `fdab0000.npu` governor 均为 `performance`。因此该结果不是 CPU/NPU 动态调频状态下的结果；当前脚本尚未单独记录 VPU 解码器时钟/频率状态。
+- 随后读取板端 devfreq：DMC 为 `performance`、2.112 GHz，NPU 为 `performance`、1 GHz；两个 `rkvenc-core` 为 `venc_ondemand`、约786 MHz，系统未导出独立 `rkvdec` 解码 devfreq 节点。测试脚本已新增前/后 CPU、devfreq 和定频服务快照，且增加 `CHANNELS=1..4` 参数；下一步应在同一 4K H.264@30 输入下依次运行 2/3/4 路，定位并发拐点。
+- 已完成同一输入和同一板端状态的阶梯纯解测试：`/tmp/alertgateway_4k_hwdecode_20260730_211837/` 的两路并发最终均为 31 FPS、`speed=1.02x/1.03x`，稳定通过 2 路 H.264 4K@30；`/tmp/alertgateway_4k_hwdecode_20260730_212051/` 的三路并发最终为 23/21/24 FPS，未通过 30 FPS 门槛。两次均明确映射 `h264 (h264_rkmpp)`，无软件解码回退或 MPP 初始化错误。
+- 当前可验证的纯解能力结论是：此板卡/驱动/FFmpeg 组合可稳定完成 **2 路 H.264 4K@30**，但 **3 路和 4 路均不能每路达到 30 FPS**；这排除了 AlertGateway 的 NPU、缩放、叠框和编码。三路测试前快照仍显示 CPU policy0/4/6、DMC 与 NPU 均为 `performance`，但未发现独立 rkvdec devfreq 节点，不能声称解码 VPU 时钟已强制定频。下一步若继续优化，应比较 FFmpeg rkmpp 封装和直接 MPP 解码、核验 VPU 驱动/时钟，并按输入码率分层复测。
+
+## 2026-07-31 四路 4K 纯硬解优化范围确认
+
+- 用户确认当前唯一目标是提升四路原始 H.264 `3840x2160@30` 的板端纯硬解能力；本阶段不做解码后的 NV12 处理、RGA/DMA-BUF 缩放、NPU、编码、推流、ROI/Tiling，也不降低输入码率、分辨率或帧率。
+- 下一步按以下顺序隔离：先核查可见的 VPU/媒体时钟和驱动状态；再用同一原始码流比较 RTMP/SRS 输入与板端本地输入；随后比较四个 FFmpeg 进程、单进程多路和直接 MPP 解码路径，区分网络/demux、进程调度、FFmpeg 封装与 VPU 本体瓶颈。
+- 所有对照保持 A/B 两段原始 4K 视频、H.264 编码参数、板端性能状态和 1/2/3/4 路阶梯口径一致；验收门槛为四路各稳定 >=30 FPS、连续 60 秒、明确使用硬件解码、无软件回退、无解码错误/重连和异常积压。
+- 若直接 MPP、输入路径隔离和可见时钟核查后仍不能达到四路各 30 FPS，则将结果定性为当前板卡/驱动组合的纯硬解能力边界，本阶段停止继续优化下游链路。
+## 2026-07-31 RK3588S RKVDEC 双核心网页核查
+
+- Rockchip 的 `rk3588s.dtsi` 同时描述了 `rkvdec0` 和 `rkvdec1` 两个解码实例，并为两者配置独立的中断、时钟、IOMMU/SRAM 以及共享的 RKVDEC CCU/core-mask；因此 RK3588S 的 SoC/BSP 设备树层面确实按双 RKVDEC 核心设计。基础 `.dtsi` 中节点默认可能是 disabled，最终是否可用仍以板级 DTB、芯片分档和运行时绑定结果为准。
+- 当前 Linux 主线 `rkvdec` 驱动源码仍显式关闭 multi-core：只 probe 第一个核心，其他兼容核心返回 `-ENODEV`；2026 年已有双核心支持补丁系列讨论，但不能视为当前板上 6.1 BSP 的现成能力。
+- 当前 FFmpeg `h264_rkmpp` 走 Rockchip MPP/vendor vcodec_service 路径，不等同于主线 V4L2 `rkvdec` 路径。现有 2 路 4K@30 通过、3/4 路失败，不能单独证明第二个核心未工作；下一步应在板上核对最终 DTB 节点状态、解码器中断计数和 MPP/vcodec 日志，再判断是单核心调度还是双核心下的共享带宽/调度瓶颈。
+
+## 2026-07-31 当前板端双 RKVDEC 初始化核验
+
+- 板端 `firefly@192.168.0.200` 已恢复 SSH。内核为 `6.1.118`，最终设备树同时存在
+  `rkvdec-core@fdc38000`、`rkvdec-core@fdc48000` 和共享 `rkvdec-ccu@fdc30000`；板级兼容字符串为
+  `rockchip,roc-rk3588s-pc`、`rockchip,rk3588`。
+- `/proc/interrupts` 暴露两个解码中断：`fdc38100.rkvdec-core`（GICv3 127）和
+  `fdc48100.rkvdec-core`（GICv3 129）。空闲时两条计数均为 0，尚未完成解码期间计数对照。
+- `dmesg` 的 `mpp_rkvdec2` 日志显示两个核心均 probe 成功，分别为 `core_mask=00010001`/`00020002`，
+  并分别 attach 为 core 0/core 1；同时两者都显示 `no regulator, devfreq is disabled`。
+  因此当前 BSP 驱动已初始化双 RKVDEC，但还不能仅凭启动日志确认多路 MPP 调度实际使用了两个核心。
+- 从板端重新访问 SRS 后，`192.168.0.168:1985/api/v1/streams/` 返回成功且 `streams=[]`，从板端
+  探测 RTMP 1935 端口可达，说明 SRS 已启动但尚无测试发布流。当前测试工作区主机访问同一 API 仍超时，
+  因此不能执行现有“主机发布 A/B → SRS → 板端解码”脚本；四路文档已修正为该网络路径限制。待测试主机
+  到 SRS 可达后，优先复跑 1/2/4 路并比较 GIC 127/129 的运行中断计数。
+
+## 2026-07-31 板端发布对照与单路中断结果
+
+- 因测试工作区主机到 SRS 不通，将 A/B 两段源文件复制到板端
+  `/tmp/alertgateway_4k_sources_20260731/`；两份文件 SHA-256 与仓库源文件一致。板端以
+  `-c:v copy` 发布单路 A 后，SRS API 从板端观察到该流 active、H.264 3840x2160、约 40 Mbps。
+- 单路 `h264_rkmpp` 解码前 GIC 127/129 均为 0，约 30 秒后 GIC 127 为 272、GIC 129 仍为 0；
+  证明单路上下文实际使用 RKVDEC core 0，但不代表 core 1 未具备多路调度能力。
+- 该次 timeout 最终以状态 137 强制结束，未形成稳定 FPS 结果；随后板端 SSH 再次 banner 超时，
+  尚未确认本轮发布 PID 18578 是否清理。下一步必须先恢复 SSH、清理该 PID，再做双路/四路中断对照。
+
+## 2026-07-31 板端备用 IP 双路/四路中断对照
+
+- 板端 `192.168.0.200` 的 SSH 长时间卡在握手/远程命令阶段，但同一块板子的备用地址
+  `192.168.0.201` 可用；已通过 `.201` 清理上轮 PID 18578 和后续发布 PID，最终 SRS 返回
+  `streams=[]`，没有残留测试发布流。
+- 双路板端发布对照目录为 `/tmp/alertgateway_4k_board_run_20260731_1026/`：GIC 127/129
+  分别 `272→493`、`272→492`，增量 `+221/+220`；两路独立 MPP 解码上下文均使用了两个
+  RKVDEC 核心，但 30 秒墙钟内日志媒体进度仅约 9.00 秒/16.93 秒，不能作为实时 FPS 通过结果。
+- 四路板端发布对照目录为 `/tmp/alertgateway_4k_board_run_20260731_4ch/`：GIC 127/129
+  分别 `493→876`、`492→876`，增量 `+383/+384`；四路最终帧数 202/176/205/182，媒体进度
+  约 6.80/6.63/6.90/6.66 秒，未达到实时 30 FPS，但确认双核心近似均衡参与。
+- 两轮均使用板端 `-c:v copy` 发布，发布端额外消耗板端资源，绝对 FPS 不替代原主机发布口径；
+  新增结论是当前 MPP 并非单核心，后续优化优先查共享 VPU/DDR/互联吞吐和 MPP 调度效率。
+
+## 2026-07-31 直接 MPP 四路能力改变优化方向
+
+- 已将 A 源 MP4 在板端以 `-c:v copy -bsf:v h264_mp4toannexb` 无损拆为原始 H.264，使用
+  `/usr/bin/mpi_dec_test`、`/usr/bin/mpi_dec_multi_test` 直接调用 MPP，输出写 `/dev/null`；
+  日志已复制到测试主机 `/tmp/alertgateway_4k_board_run_20260731_4ch/`。
+- `mpi_dec_test -s 1 -n 300` 完成 300 帧、6.561 秒、45.72 FPS，GIC 127/129 各增加 150；
+  `mpi_dec_multi_test -s 2 -n 300` 的两个 channel 为 45.12/48.29 FPS，GIC 各增加 300；
+  `mpi_dec_multi_test -s 4 -n 300` 的四个 channel 为 43.38/43.11/43.41/43.55 FPS，GIC
+  各增加 600。错误扫描未发现 Error/failed/mpp_init failed/not supported。
+- 进一步执行 `mpi_dec_multi_test -s 4 -n 1800`：四个 channel 各完成 1800 帧（60 秒媒体量级），
+  分别 42.80/43.06/43.02/42.90 FPS，平均 42.95 FPS；每个 RKVDEC 中断各增加 3600，
+  长测日志已复制到测试主机 `/tmp/alertgateway_4k_board_run_20260731_4ch/mpi_dec_multi_4_1800.log`，
+  错误扫描为空。
+- 因此当前 RK3588S BSP 的 RKVDEC 双核心和直接 MPP 路径已经实测具备四路 4K@30 以上能力；
+  原 FFmpeg `h264_rkmpp` RTMP 测试的 2 路通过、3/4 路失败，问题应转向 FFmpeg/MPP 封装的
+  context/core 调度、demux/packet 供给或 buffer 模式，而不是继续排查第二核心是否启用。
+- `mpi_dec_multi_test` 返回码为 46/43，但每个 channel 均完整完成 300 帧且日志无错误；工具
+  返回码语义暂不作为直接 MPP 通过/失败依据，后续如需产品化还要补充更长时长和资源采样。
+
+## 2026-07-31 本地 FFmpeg 输入路径隔离
+
+- 为区分 RTMP/SRS 输入路径和 FFmpeg 本身，在板端使用同一份本地 4K H.264 MP4，让四个独立
+  `/opt/ffmpeg-rockchip/bin/ffmpeg -c:v h264_rkmpp` 进程直接读本地文件、输出 `/dev/null`。
+  30 秒墙钟测试四路均约 65 FPS，RKVDEC GIC 127/129 增量为 `+3885/+3884`。
+- 随后进行 60 秒墙钟循环测试，日志目录为板端并已复制到测试主机的
+  `/tmp/alertgateway_4k_board_local_20260731_60/`。四路最终分别完成 3909、3879、3886、
+  3895 帧，均约 65 FPS，媒体进度约 130.13、129.23、129.36、129.76 秒；GIC 127/129
+  增量为 `+7784/+7785`。所有日志明确映射 `h264 (h264_rkmpp)`，未见软件回退、MPP 初始化
+  失败或解码错误，测试结束板端无残留 FFmpeg/MPP 进程。
+- 日志中的 `non monotonically increasing dts` 来自循环文件写入 null muxer 的时间戳警告，
+  不是 RKVDEC 解码失败。该结果不能替代原有 RTMP 四路验收，但证明本地文件输入 + FFmpeg
+  `h264_rkmpp` 已具备四路实时以上吞吐；当前优化重点进一步收敛到板端网络接收、RTMP/
+  FLV/H.264 demux、packet 供给/调度，或其与 FFmpeg MPP context/buffer 的组合路径。
+- 板端 `ffmpeg -h decoder=h264_rkmpp` 显示可调相关选项为 `fast_parse`（默认 true）和
+  `buf_mode`（默认 half），本轮仍使用默认值；下一步做 RTMP 同命令 A/B 时只改变一个选项，
+  保持 4K、30 FPS、原始码流和四路验收口径不变。
+
+## 2026-07-31 PowerShell 主机发布四路 RTMP 复测
+
+- 当前 WSL 到 `192.168.0.168:1985` 超时，但 Windows PowerShell 能访问 SRS，Windows
+  `D:\Tool\ffmpeg-8.1-full_build\bin\ffmpeg.exe` 也能通过 `\\wsl.localhost\Ubuntu-22.04\...`
+  读取仓库里的 4K MP4。因此本轮使用 PowerShell 主机 `-c:v copy` 发布 A/B/C/D 四路，板端
+  使用 `192.168.0.201` 上的四个独立 `h264_rkmpp` 进程；SRS 在解码前确认四路 active、H.264
+  3840x2160，测试结束后 `streams=[]`。
+- 新一轮主机发布 RTMP 四路结果：A/B/C/D 分别完成 703/816/857/793 帧，最终媒体进度
+  45.06/48.23/49.93/47.96 秒，折算约 15.6/16.9/17.2/16.5 FPS；四路日志均明确
+  `h264 (h264_rkmpp)`，无软件回退、MPP 初始化失败或重连。板端 GIC 127/129 从
+  `18667/18666` 到 `20252/20252`，增量 `+1585/+1586`，两个 RKVDEC 核心均参与但四路仍不达标。
+- 本轮板端日志已复制到 `/tmp/alertgateway_4k_host_20260731_4ch_01/`，PowerShell 发布日志和
+  SRS 最终快照位于 `D:\Temp\alertgateway_4k_host_20260731_4ch_01\`。结合原主机发布的
+  17/16/17/16 FPS 结果，可确认 RTMP 四路失败可复现，且不能归因于 core 1 未启用。
+
+## 2026-07-31 板端双 IP 与 RTMP 路径核验
+
+- 板端 `192.168.0.200` 对应有线 `eth0`，报告 `1000Mbps/full`；`192.168.0.201` 对应无线
+  `wlan0`，802.11ac 当前协商速率约 `434Mbps`。从 `.201` 会话执行 `ip route get 192.168.0.168`
+  显示到 SRS 的实际路径为 `wlan0 src 192.168.0.201`。
+- 当前尝试经 `.200` SSH 连接在 banner 阶段超时；从板端绑定源地址 `192.168.0.200` 访问
+  SRS API 也超时。因此本轮主机发布四路 RTMP 的板端接收路径实际走无线接口，而不是
+  `eth0` 有线接口。
+- 从板端绑定 `eth0/.200` 到 SRS `.168` 的 ICMP 正常（约 0.6 ms），但 TCP `1935`/`1985`
+  均超时；绑定 `wlan0/.201` 到两个 TCP 端口均成功。因此 `.200` 不是物理链路断开，而是
+  有线侧 TCP/防火墙/网络策略存在问题；测试主机连接 `.200` 的 SSH 也在 banner 阶段超时，
+  但尚不能仅凭此断定 TCP 22 一定被防火墙阻断。未修改网络/SRS 配置。
+- 每路 SRS 输入约 40 Mbps，四路合计约 160 Mbps。结合直接 MPP/本地 FFmpeg 四路通过和
+  RTMP 四路 15--17 FPS 失败，当前剩余瓶颈范围应包含无线接收链路、RTMP/FLV demux、packet
+  供给/调度及 FFmpeg/MPP 并发开销，不能仅归因于 RKVDEC。下一步先允许有线侧 TCP 22/1935/1985，
+  或让 SRS 在有线侧可达，再用相同 PowerShell 发布和 60 秒四路命令复测；在此之前不降低画质、
+  分辨率或帧率，不修改 RKVDEC 驱动。
+
+## 2026-07-31 `h264_rkmpp` 参数单路 A/B
+
+- 使用板端发布器对同一 A 码流做约 30 秒单路对照：默认配置 870 帧/29.60 秒、约 29.4 FPS、
+  GIC 增量 `+436/+435`；`-fast_parse 0` 为 870 帧/29.60 秒、约 29.4 FPS、`+435/+436`；
+  `-buf_mode 1` 为 871 帧/29.63 秒、约 29.4 FPS、`+436/+435`。
+- 三轮都没有观察到软件回退或 MPP 解码错误，且相对默认无可见收益；由于发布器在板端，绝对
+  FPS 仅作为参数相对比较，不替代 PowerShell 主机发布四路验收。因此当前保持默认
+  `fast_parse=1, buf_mode=half`，下一步若继续调参必须在四路主机发布口径做逐变量 60 秒 A/B。
+
+## 2026-07-31 恢复 `.200/eth0` 有线路径后的四路 RTMP 复测
+
+- 通过板端 `.201` 登录，在板内临时执行
+  `sudo ip route replace 192.168.0.168/32 dev eth0 src 192.168.0.200`，使到 SRS 的实际路径变为
+  `.200/eth0`；随后从板端绑定 `.200` 探测 SRS TCP `1935`、`1985` 均成功，API 也返回成功。
+  该路由未持久化，重启后需重新确认；SRS 本身未被启动、停止或重启。
+- 先前从 WSL UNC 读取文件的发布端只有 `20/22 FPS`，因此对应的四路 `.200` RTMP 解码结果
+  不纳入性能结论。随后把 A/B 源文件复制到 Windows 本地 `D:\Temp\alertgateway_4k_sources\`，
+  四个发布端均稳定 `30 FPS、speed≈1x`，SRS 最近 30 秒接收码率约 `38.6/38.6/39.2/39.5 Mbps`。
+- 有效本地源四路 `h264_rkmpp` 60 秒结果：A/B/C/D 最终帧数 `1033/845/1003/922`，媒体进度
+  `55.60/50.63/54.90/51.36` 秒，最终 speed `0.963/0.874/0.946/0.882x`，仍未达到实时 30 FPS。
+  GIC 127/129 从 `22217/22216` 到 `24119/24119`，增量 `+1902/+1903`，确认双核心均衡参与；
+  C 路出现一次 `decode_slice_header error`。
+- 进一步的 RTMP/FLV stream-copy 隔离显示：单路 A 约 35 秒为 `1.04x`，四路 60 秒为
+  `0.956/0.932/0.960/0.954x`，即不解码时多路输入本身已出现约 4–7% 实时性损失。板端 eth0
+  未见 RX/TX dropped、IP discard 或 TCP 接收队列丢弃。当前下一步继续排查 RTMP/FLV packet
+  供给、多连接 FFmpeg 调度和 `h264_rkmpp` 多上下文组合，不改变画质、分辨率、帧率，不修改
+  RKVDEC 驱动。
+
+## 2026-07-31 RTMP 输入参数 A/B 收尾
+
+- 在同一 Windows 本地 4K 源、四路 30 FPS 发布和板端四路 stream-copy 口径下，默认参数
+  `rtmp_buffer=3000`、`rtmp_live=any`、`tcp_nodelay=0` 的 A/B/C/D 为
+  `0.956/0.932/0.960/0.954x`。
+- `-tcp_nodelay 1` 为 `0.892/0.874/0.853/0.947x`，`-rtmp_live live` 为
+  `0.849/0.918/0.994/0.892x`，`-rtmp_buffer 0` 为 `0.835/0.837/0.840/0.838x`；均无稳定收益，
+  后者明显更差。因此恢复并保持 FFmpeg 默认 RTMP 参数。
+- 此前已完成 SRS TCP/有线路由连通性、Windows 发布端供给、物理网卡丢包、单路/四路
+  stream-copy、直接 MPP、本地 FFmpeg 及基础 RTMP 参数检查；当时尚未核对 SRS 主机物理网卡
+  速率，因此不能把问题归因于 packet reader/FFmpeg 调度。后续严格对齐测试已确认实际瓶颈是
+  SRS 主机 100 Mbps 出口，见本节之后的链路确认；不降低画质、分辨率或帧率，不修改 RKVDEC 驱动。
+
+## 2026-07-31 四路单进程与四进程对照
+
+- 同一组 Windows 本地 30 FPS RTMP 输入下，板端一个 FFmpeg 进程承载四个
+  `h264_rkmpp` context，约 35 秒全局 `speed≈0.826x`，并出现 `get_packet_async NULL pointer`
+  与 `invalid mem pool ptr` 日志；日志目录为
+  `/tmp/alertgateway_4k_wiredlocal_oneproc_20260731_4ch_01/`。
+- 四个独立 FFmpeg 进程基线约为 `0.87–0.96x`，因此多路解码保留独立进程/独立 context 作为
+  当前较好基线。单进程多 context 的 MPP 资源/调度问题已确认，但独立进程仍受网络汇聚带宽
+  限制，不修改画质、分辨率、帧率或 RKVDEC 驱动。
+
+## 2026-07-31 SRS 主机 100 Mbps 实际链路确认
+
+- 为区分 SRS 输出与板端接收，四路 Windows 本地 H.264 源直接由 Windows FFmpeg 作为 SRS
+  播放客户端接收，四路 `-c:v copy -f null` 最终 speed 为 `1.03/1.02/1.04/1.02x`，
+  完成 `1037/1048/1037/1048` 帧、约 `170–182 MiB`，说明 SRS 本机输出四路是实时的。
+- 板端严格同步测试目录为 `/tmp/alertgateway_4k_boarddiag_20260731_4ch_01/`。客户端启动
+  后 t10/t30/t50 四路 TCP 均 `ESTAB`，`Recv-Q=0`（t30 一路 `Send-Q=4`），eth0 的
+  `errors/dropped/missed` 始终为 0。RX 计数 t0/t10/t30/t50 为
+  `8580883694/8701186754/8947882442/9194605678`，t10→t30 和 t30→t50 均约
+  `246.7 MB/20 s ≈ 98 Mbps` 的四路总吞吐；对应板端 stream-copy 最终为
+  `0.941/0.926/0.913/0.873x`。
+- 板端 `eth0` 协商为 `1000 Mb/s/full`，但 Windows 上承载 `192.168.0.168` 的物理
+  `Ethernet` 网卡 `LinkSpeed=100 Mbps`；WSL 虚拟网卡虽为 10 Gbps，物理出口仍是 100 Mbps。
+  源视频码率约为 `40.08 Mbps` 与 `42.81 Mbps`，四路总需求超过 100 Mbps（还未计入协议和
+  二层开销）。
+- 因此此前板端四路 `h264_rkmpp` 的 `0.963/0.874/0.946/0.882x` 首要原因已确认是 SRS
+  主机物理 Ethernet 的 100 Mbps 聚合瓶颈，不是第二个 RKVDEC 未启用，也不是板端 CPU 或
+  RKVDEC 解码吞吐不足。`-thread_queue_size 1024` 四路 stream-copy 为 `0.933/0.863/0.882/0.933x`，
+  无改善，已排除为当前优化方向。
+- Windows 网卡进一步确认：`192.168.0.168` 使用 `Realtek PCIe GbE Family Controller`，硬件
+  支持千兆，但 `Speed & Duplex=Auto Negotiation` 当前只协商到 `100 Mbps`；驱动版本为
+  `1.0.0.14`、日期 `2017-08-10`。旧驱动可能是因素之一，但尚不能据此定因；优先检查/更换
+  网线和交换机端口，再核对驱动。尝试用当前账户设置 `1.0 Gbps Full Duplex` 返回 Windows
+  `System Error 5 (Access Denied)`，没有产生网卡变更；若要强制设置必须使用真正的 Windows
+  管理员权限，且可能短暂中断 SRS。
+- 当前下一步：确认 SRS 主机实际 `LinkSpeed=1 Gbps`（或将四路分散到足够带宽的网络出口），
+  然后在同一板端重新运行四路 `h264_rkmpp` 验收。此前已验证直接 MPP 四路约 `42.95 FPS`、
+  本地文件 FFmpeg 四路约 `65 FPS`，所以网络修复后再复测即可，不改画质、分辨率、帧率、
+  RKVDEC 驱动或解码器参数。测试结束后发布端已停止，SRS API 当前为空。
+- 直连布线复核：通过 `.201` 控制将 `192.168.0.168/32` 临时路由切到 `.200/eth0` 后，板端
+  可以访问 `.168`，邻居 MAC 为 `2c:f0:5d:27:b9:89`，ping 平均约 `0.58 ms`，SRS 1985
+  API 正常；但板端显示 `1000 Mb/s/full` 时，Windows `.168` 网卡仍显示 `100 Mbps`，两端
+  尚未形成千兆链路，因此没有重复运行四路解码测试。
+- 随后补做纯 TCP 点到点测试：板端 `.200` 临时监听 TCP，Windows `.168` 向其发送固定
+  `128 MiB`，不经过 SRS/FFmpeg；发送端耗时 `11.233 s`，实测 `95.59 Mbps`，板端收到完整
+  `134217728 bytes`。这与 Windows 网卡 `100 Mbps` 协商结果一致，确认 RTMP 四路约 `98 Mbps`
+  的瓶颈是真实链路带宽限制，不是测试脚本或解码器统计方法问题。
+- 交换 Windows `.168` 与板子 `.200` 在路由器上的端口后再次复测：Windows 仍为 `100 Mbps`、
+  板端仍为 `1000 Mb/s/full`；明确走 `.200/eth0` 时纯 TCP `128 MiB` 实测为 `95.76 Mbps`。
+  吞吐没有随路由器端口变化，当前更应检查 `.168` 侧网线、Realtek 网卡或驱动协商，而不是
+  继续调整 SRS/FFmpeg。
+- `.201/wlan0` 为 Realtek `802.11ac`，信号约 `-61 dBm`。临时切换 `.168` 路由到 wlan0，
+  四路 RTMP stream-copy 目录为 `/tmp/alertgateway_4k_wifi201_20260731_4ch_01/`；wlan0 RX
+  从 `1499814322` 到 `1838431710`，`35.09 s` 内总吞吐约 `77 Mbps`，四路最终 speed 为
+  `0.699/0.676/0.711/0.701x`，低于 `.200/eth0` 的约 `98 Mbps`。测试后已恢复 `.200/eth0`
+  路由，SRS 当前为空；该测试受 SRS 主机 100 Mbps 出口限制，不能代表 Wi-Fi 理论上限，但
+  已确认 `.201` 不是四路 4K 的可用替代链路。
+
+## 2026-07-31 千兆链路恢复后的正确四路 `h264_rkmpp` 纯解码验收
+
+- 本轮目标严格限定为四路 4K H.264 硬件解码；不做推理、缩放、叠框、编码或其他后续处理。
+  SRS 由用户预先启动并保持运行，仅作为 RTMP 输入源，本轮没有启动、停止或重启 SRS。
+- 用户在 Windows 管理员 PowerShell 中执行 `Set-NetAdapterAdvancedProperty`，将 Realtek
+  网卡 `*SpeedDuplex` 设置为 `6` 后，Windows `.168` 侧报告 `1 Gbps`，板端 `.200/eth0`
+  报告 `1000Mb/s/full`。点到点 TCP 发送 `512 MiB` 耗时 `5.458 s`，实测 `786.91 Mbps`
+  （`93.81 MB/s`），板端收到完整数据；此前确认的 100 Mbps 聚合瓶颈已解除。
+- 输入隔离轮使用板端已有两份本地 4K 源发布到 SRS，板端四路只做 RTMP/FLV stream-copy
+  （`-c:v copy -f null`），最终 speed 为 `1.02/1.04/1.05/1.02x`。
+  `/tmp/alertgateway_4k_copy_gigabit_20260731_4ch_01/` 中 eth0 RX 在约 45 秒增加
+  `892,882,628` 字节，约 `159 Mbps`，证明千兆条件下 RTMP/FLV 输入供给已能实时。
+- 正确纯解码测试目录为 `/tmp/alertgateway_4k_decode_gigabit_20260731_4ch_01/`。板端
+  通过 `.200` 启动四路 RTMP 源发布和四个独立解码进程；解码命令将
+  `-c:v h264_rkmpp` 放在 `-i` 之前，日志全部为
+  `h264 (h264_rkmpp) -> wrapped_avframe (native)`，确认选择的是硬件 decoder，而不是
+  输出 encoder。SRS 同时确认四路 H.264 `3840x2160`，接收码率约 `40.7/42.6/40.7/42.6 Mbps`。
+- A/B/C/D 最终分别完成 `1774/1775/1776/1775` 帧，媒体进度为
+  `59.73/59.76/59.76/59.73` 秒，最终 FPS 为 `31/30/31/31`，speed 均为 `1.03x`。
+  没有软件解码回退或 MPP 错误；仅见 null sink 收尾相关的非单调 DTS 警告。
+- 此前 `/tmp/alertgateway_4k_final_20260731_4ch_01/` 使用的命令将 `-c:v h264_rkmpp`
+  放在输入之后，实际测成软件解码加 RKMPP 编码，不能作为纯解码结果，已废弃。当前结论是：
+  千兆链路恢复后，按正确 decoder 选择方式，四路 RTMP 4K `h264_rkmpp` 硬解已通过 60 秒实时
+  门槛；后续不再扩展到网络或下游处理优化，保持 4K、原始帧率、原始画质和硬件解码路径。
+
+## 2026-07-31 Windows 本地源严格四路复测
+
+- 为覆盖最终实际输入拓扑，使用 Windows 本地目录 `D:\Temp\alertgateway_4k_sources\` 的
+  两份源文件，由四个 PowerShell 前台 FFmpeg 进程以 `-re -stream_loop -1 -c:v copy` 发布到
+  SRS；A/C 为 `VID_20260712_131214.mp4`，B/D 为 `VID_20260712_131410.mp4`。SRS 同时确认
+  四路 H.264 `3840x2160`，接收码率约 `40.3/46.5/40.3/46.5 Mbps`。
+- 板端正确使用 `-c:v h264_rkmpp` 放在 `-i` 之前，测试目录为
+  `/tmp/alertgateway_4k_host_decode_20260731_4ch_01/`。四路日志均为
+  `h264 (h264_rkmpp) -> wrapped_avframe (native)`，无软件回退或 MPP 错误。
+- A/B/C/D 最终分别完成 `1793/1794/1792/1796` 帧，媒体进度为
+  `59.73/59.70/59.66/59.80` 秒，最终 FPS 均为 `31`，speed 均为 `1.02x`，全部通过 60 秒
+  实时门槛。测试发布进程和板端解码进程已清理，SRS API 恢复为空。
+- 这次结果覆盖 Windows 本地源 → SRS → 板端 `.200/eth0` → 四路硬件 decoder 的完整实际
+  拓扑；当前四路 4K 纯硬解目标已完成，不继续扩展到下游处理或画质/分辨率/帧率调整。
