@@ -236,6 +236,17 @@ AlertGateway/
 配置增加 `channels` 数组时，程序会把顶层模型、检测、图像处理、码率和 MQTT 公共字段递归合并到每一路；
 没有 `channels` 的旧配置会自动归一化为单路 `single`，并保持结果地址 `rtmp://192.168.0.168/live/alertgateway`。只有 `channels[]` 多路配置的每个 `fixed_rtmp` 地址必须严格为 `rtmp://192.168.0.168/live/alertgateway_channel_{channel_id}`；`local_flv` 与 `metrics_only` 仍可用于离线或性能验证。
 
+### 多路推理与全局 NPU 调度
+
+每个通道由独立的 `ChannelPipeline` 管理拉流、编码、推流和 MQTT 生命周期。启用
+`npu_scheduler` 后，多个通道共享一个 RKNN Context：各路推理线程仅提交最新帧到 mailbox，
+全局 Worker 按通道目标推理帧率限频，并以 Round-Robin 方式公平调度。这样可避免多个
+all-core RKNN Context 并发争用 NPU；视频编码与推流仍按各自源帧率独立运行。
+
+已在 RK3588S 上完成四路 1080p 回归：全局推理约 28 FPS、每路约 7 FPS，NPU P95 约
+27.8 ms；四路视频编码和 RTMP 推流均约 30 FPS，稳定窗口内 `put_fail`、`out_drop`、
+`write_fail` 均为 0。多路配置示例见 `config/config_multi_4ch_scheduler_1080p_candidate.json`。
+
 视频源配置示例：
 
 - V4L2 本地摄像头：将 `active_config` 改为 `config_v4l2.json` 后使用
@@ -275,7 +286,7 @@ ssh firefly@192.168.0.200 \
 推流统一使用该固定地址，实际 4K 输出尺寸为 3840×2160。恢复 V4L2 测试时，将
 `active_config` 改回 `config_v4l2.json` 并重启程序。
 
-### 统一测试入口：注释切换单路、双路和多路
+### 测试入口
 
 在主机项目根目录运行：
 
@@ -283,15 +294,15 @@ ssh firefly@192.168.0.200 \
 ./run.sh
 ```
 
-`run.sh` 是统一的一次性测试入口，当前默认启用单进程双路并发：它将两段 4K 视频在主机侧缩放为
-1920×1080@30 FPS，分别发布到 `live/dual_a` 和 `live/dual_b`，再通过 SSH 在
-`192.168.0.200` 板上启动一个包含两个 `ChannelPipeline` 的 AlertGateway 进程。A 路结果推送到固定地址
-`rtmp://192.168.0.168/live/alertgateway_channel_1` 与
-`rtmp://192.168.0.168/live/alertgateway_channel_2`，并分别使用 `desk/dual/a`、`desk/dual/b` MQTT topic 记录检测数据。
-默认运行 180 秒，每路目标码率为 8 Mbps。
+`run.sh` 当前默认执行单路 4K 候选验证。多路测试使用独立入口：
 
-需要切换测试类型时，直接编辑 `run.sh` 的注释：单路测试取消单路 `exec` 注释并注释双路
-`exec`；未来多路测试新增对应脚本后按同样方式切换。不要同时保留多个未注释的 `exec`，也不增加命令行参数。
+```bash
+# 双路 1080p 候选
+RUN_SEC=180 tools/test/run_multi_candidate_on_board.sh
+
+# 四路 1080p + 全局 NPU 调度候选
+RUN_SEC=70 ./run_1080p_4channel.sh
+```
 
 该脚本首先检查 SRS 的 HTTP API `1985` 和 RTMP `1935`。SRS 必须由用户在 Windows 上手动启动，
 并使用唯一的 `console.conf` 实例；SRS 未就绪时脚本会暂停，等待用户手动启动后按 Enter 重试，
@@ -306,10 +317,8 @@ VIDEO_B=runs/input_videos/4k/VID_20260712_131410.mp4 \
 RUN_SEC=180 tools/test/run_multi_candidate_on_board.sh
 ```
 
-多路代码已完成交叉编译，并已在 .200 板完成一次 180 秒单进程双路实流验收：A 路固定结果流为
-H.264 Main 1920×1080，B 路本地 FLV 为 1920×1080@30 FPS；两路均无
-`enc_drop`、`out_drop` 或 `write_fail`。下一步是补充 MQTT 消息留证后，再以资源数据决定
-4K+1080p 或三路压测方案。
+双路及四路候选均使用 `channels[]` 配置，并分别输出到与通道 ID 对应的固定 RTMP 地址。四路
+1080p 全局调度已完成板端验证；四路 4K 输入仍受硬解码与媒体内存资源限制，当前不承诺实时 30 FPS。
 
 `start.sh` 与此不同：它应在**板端** `~/AlertGateway` 目录执行，后台启动该目录中的
 `AlertGateway config/config.json`，并管理 performance 锁频服务，适用于常驻运行：
@@ -437,7 +446,8 @@ cd ~/AlertGateway
 - [x] **Thumbnail 缩略图任务**（NV12 缩略图、MQTT 附图；RGA/JPEG 仍为后续优化）
 - [ ] **ROI 区域过滤与追踪**（代码已实现；归一化坐标、帧间 IoU 追踪、停留事件待板端专项验证）
 - [ ] **ROI Tiling 推理**（代码已实现；小目标增强、坐标映射、全局 NMS 合并待板端专项验证）
-- [ ] 多路架构扩展（Channel ID 抽象，多路 `PullStreamThread` 实例）
+- [x] 多路架构扩展（`ChannelPipeline`、`channels[]` 配置、多路 `PullStreamThread` 实例）
+- [x] 全局 NPU 调度（单 RKNN Context、latest-frame mailbox、限频与 Round-Robin；四路 1080p 已验证）
 
 ---
 

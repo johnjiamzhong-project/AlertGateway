@@ -35,6 +35,25 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
+Clock::duration period_for_fps(int fps) {
+    if (fps <= 0) return Clock::duration::zero();
+    const auto period_us = std::max<int64_t>(1, 1000000LL / fps);
+    return std::chrono::microseconds(period_us);
+}
+
+void advance_deadline(Clock::time_point* deadline,
+                      Clock::duration period,
+                      Clock::time_point now) {
+    if (period <= Clock::duration::zero()) {
+        *deadline = now;
+        return;
+    }
+    if (*deadline > now) return;
+    const auto late = now - *deadline;
+    const auto missed = late / period + 1;
+    *deadline += period * missed;
+}
+
 void append_sample(std::vector<float>* samples, float value) {
     constexpr size_t kMaxSamples = 512;
     if (samples->size() == kMaxSamples) samples->erase(samples->begin());
@@ -76,8 +95,11 @@ void NpuInferenceScheduler::set_executor(Executor executor) {
 }
 
 void NpuInferenceScheduler::register_channel(NpuChannelConfig channel, Completion completion) {
-    if (channel.channel_id.empty() || channel.target_infer_fps <= 0 || channel.weight < 1) {
-        throw std::invalid_argument("NpuInferenceScheduler channel requires id, target_infer_fps > 0 and weight >= 1");
+    if (channel.channel_id.empty() || channel.target_infer_fps <= 0 || channel.weight < 1 ||
+        channel.schedule_phase_ms < 0 ||
+        std::chrono::milliseconds(channel.schedule_phase_ms) >= period_for_fps(channel.target_infer_fps)) {
+        throw std::invalid_argument(
+            "NpuInferenceScheduler channel requires valid id, target_infer_fps, weight and schedule_phase_ms");
     }
     std::lock_guard<std::mutex> lock(mutex_);
     if (channels_.count(channel.channel_id) != 0) {
@@ -88,6 +110,10 @@ void NpuInferenceScheduler::register_channel(NpuChannelConfig channel, Completio
     state.stats.channel_id = channel_id;
     state.config = std::move(channel);
     state.completion = std::move(completion);
+    const auto origin = schedule_origin_ == Clock::time_point{}
+        ? Clock::now()
+        : schedule_origin_;
+    state.next_eligible_at = origin + std::chrono::milliseconds(state.config.schedule_phase_ms);
     channels_.emplace(channel_id, std::move(state));
     channel_order_.push_back(channel_id);
     wakeup_.notify_all();
@@ -146,7 +172,13 @@ void NpuInferenceScheduler::start() {
     accepting_ = true;
     stop_requested_ = false;
     worker_running_ = true;
-    stats_window_started_at_ = Clock::now();
+    schedule_origin_ = Clock::now();
+    next_global_eligible_at_ = schedule_origin_;
+    for (auto& [_, state] : channels_) {
+        state.next_eligible_at = schedule_origin_ +
+            std::chrono::milliseconds(state.config.schedule_phase_ms);
+    }
+    stats_window_started_at_ = schedule_origin_;
     worker_ = std::thread(&NpuInferenceScheduler::run, this);
 }
 
@@ -217,8 +249,15 @@ bool NpuInferenceScheduler::select_job_locked(PendingJob* job, Clock::time_point
     *wake_at = Clock::time_point::max();
     if (channel_order_.empty()) return false;
 
+    if (config_.global_target_fps > 0 && now < next_global_eligible_at_) {
+        *wake_at = next_global_eligible_at_;
+        return false;
+    }
+
     const size_t count = channel_order_.size();
     next_round_robin_index_ %= count;
+    size_t selected_index = count;
+    Clock::time_point selected_deadline = Clock::time_point::max();
     for (size_t offset = 0; offset < count; ++offset) {
         const size_t index = (next_round_robin_index_ + offset) % count;
         const auto it = channels_.find(channel_order_[index]);
@@ -231,20 +270,36 @@ bool NpuInferenceScheduler::select_job_locked(PendingJob* job, Clock::time_point
             continue;
         }
 
-        job->channel = state.config;
-        job->frame = std::move(*state.latest_frame);
-        job->completion = state.completion;
-        job->submitted_at = state.latest_submitted_at;
-        job->dispatched_at = now;
-        state.latest_frame.reset();
-        state.running = true;
-        state.next_eligible_at = now + std::chrono::milliseconds(1000 / state.config.target_infer_fps);
-        ++state.stats.dispatched;
-        ++stats_.dispatched;
-        next_round_robin_index_ = (index + 1) % count;
-        return true;
+        // Prefer the most overdue channel.  The iteration order is still
+        // round-robin for equal deadlines, preserving fairness without
+        // allowing a channel to jump ahead of a configured phase.
+        if (selected_index == count || state.next_eligible_at < selected_deadline) {
+            selected_index = index;
+            selected_deadline = state.next_eligible_at;
+        }
     }
-    return false;
+    if (selected_index == count) return false;
+
+    ChannelState& state = channels_.at(channel_order_[selected_index]);
+    job->channel = state.config;
+    job->frame = std::move(*state.latest_frame);
+    job->completion = state.completion;
+    job->submitted_at = state.latest_submitted_at;
+    job->dispatched_at = now;
+    state.latest_frame.reset();
+    state.running = true;
+    advance_deadline(&state.next_eligible_at,
+                     period_for_fps(state.config.target_infer_fps),
+                     now);
+    if (config_.global_target_fps > 0) {
+        advance_deadline(&next_global_eligible_at_,
+                         period_for_fps(config_.global_target_fps),
+                         now);
+    }
+    ++state.stats.dispatched;
+    ++stats_.dispatched;
+    next_round_robin_index_ = (selected_index + 1) % count;
+    return true;
 }
 
 void NpuInferenceScheduler::emit_stats_if_due_locked(Clock::time_point now) {
@@ -280,10 +335,12 @@ void NpuInferenceScheduler::emit_stats_if_due_locked(Clock::time_point now) {
               << " npu_p95_ms=" << snapshot.npu_p95_ms
               << " busy_ratio=" << snapshot.busy_ratio
               << " queue_wait_p95_ms=" << snapshot.queue_wait_p95_ms
+              << " global_target_fps=" << config_.global_target_fps
               << " stale_dropped=" << snapshot.stale_dropped << "\n";
     for (const auto& channel : snapshot.channels) {
         std::cout << "[NpuScheduler] channel=" << channel.channel_id
                   << " target=" << channels_.at(channel.channel_id).config.target_infer_fps
+                  << " phase_ms=" << channels_.at(channel.channel_id).config.schedule_phase_ms
                   << " actual=" << channel.actual_fps
                   << " mailbox_replaced=" << channel.mailbox_replaced
                   << " throttled=" << channel.throttled

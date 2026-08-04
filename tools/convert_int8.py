@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-将 yolov8s.onnx 转换为 INT8 量化 rknn 模型。
+将 YOLO ONNX 转换为 INT8 量化 RKNN 模型。
 校准数据集：默认 ~/calibration/calib_*.png，图片尺寸需与模型输入尺寸和推理预处理一致。
 
 用法：
@@ -12,6 +12,12 @@
         --dataset-txt ~/calibration_640x480/dataset.txt \
         --output-layout rockchip_dfl \
         --output ~/yolov8_models/rknn/yolov8s_rockchip_dfl_640x480.rknn
+
+    python3 tools/convert_int8.py --onnx yolo11s.onnx \
+        --output-layout yolo11_decoded \
+        --calib-dir ~/calibration \
+        --dataset-txt /tmp/yolo11_calibration.txt \
+        --output /tmp/yolo11s_int8.rknn
 """
 import argparse
 import os
@@ -28,10 +34,14 @@ STD_VALUES    = [[255, 255, 255]]  # 标准差=255 等价于 /255 归一化
 
 DATASET_TXT   = os.path.expanduser("~/calibration/dataset.txt")
 VERBOSE_LOG   = "/tmp/rknn_convert_verbose.log"
+YOLOV8_BOX_OUTPUT = "/model.22/Mul_2_output_0"
+YOLOV8_CLASS_OUTPUT = "/model.22/Sigmoid_output_0"
+YOLO11_BOX_OUTPUT = "/model.23/Mul_2_output_0"
+YOLO11_CLASS_OUTPUT = "/model.23/Sigmoid_output_0"
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="Convert YOLOv8s ONNX to an INT8 RKNN model")
+    parser = argparse.ArgumentParser(description="Convert YOLO ONNX to an INT8 RKNN model")
     parser.add_argument(
         "--onnx",
         default=ONNX_MODEL,
@@ -68,9 +78,19 @@ def parse_args():
     )
     parser.add_argument(
         "--output-layout",
-        choices=("decoded", "rockchip_dfl"),
+        choices=("decoded", "yolo11_decoded", "rockchip_dfl"),
         default="decoded",
-        help="decoded exports two explicit heads; rockchip_dfl keeps official YOLO outputs (default: decoded)",
+        help="decoded/yolo11_decoded exports two explicit heads; rockchip_dfl keeps official YOLO outputs (default: decoded)",
+    )
+    parser.add_argument(
+        "--box-output",
+        default=None,
+        help="ONNX node name for the decoded box tensor (overrides the layout default)",
+    )
+    parser.add_argument(
+        "--class-output",
+        default=None,
+        help="ONNX node name for the sigmoid class tensor (overrides the layout default)",
     )
     parser.add_argument(
         "--verbose-log",
@@ -152,10 +172,19 @@ def main():
     # （范围 0-640）和 class 概率（范围 0-1）这种数量级悬殊的数据用同一个 scale
     # 量化，会把 class 概率的精度完全压没（反量化回来全部变成 0）。
     print(f">> 加载 ONNX：{onnx_path}")
-    if args.output_layout == "decoded":
+    if args.output_layout in ("decoded", "yolo11_decoded"):
+        if args.output_layout == "yolo11_decoded":
+            default_box_output = YOLO11_BOX_OUTPUT
+            default_class_output = YOLO11_CLASS_OUTPUT
+        else:
+            default_box_output = YOLOV8_BOX_OUTPUT
+            default_class_output = YOLOV8_CLASS_OUTPUT
+        box_output = args.box_output or default_box_output
+        class_output = args.class_output or default_class_output
+        print(f">> 导出输出：box={box_output} class={class_output}")
         ret = rknn.load_onnx(
             model=onnx_path,
-            outputs=['/model.22/Mul_2_output_0', '/model.22/Sigmoid_output_0'],
+            outputs=[box_output, class_output],
         )
     else:
         ret = rknn.load_onnx(model=onnx_path)

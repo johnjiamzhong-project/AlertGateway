@@ -4,7 +4,7 @@
 #include <unordered_set>
 #include "common/Frame.hpp"
 
-// COCO 80-class labels, indexed 0-79 matching YOLOv8 model output
+// COCO 80-class labels, indexed 0-79 matching the legacy decoded model output.
 static constexpr const char* COCO_LABELS[80] = {
     "person","bicycle","car","motorcycle","airplane","bus","train","truck","boat",
     "traffic light","fire hydrant","stop sign","parking meter","bench","bird",
@@ -24,10 +24,16 @@ struct YoloConfig {
     float iou_threshold    = 0.45f;
     int   model_input_size = 640;
     std::vector<std::string> target_classes;
+    // Empty keeps the legacy COCO-80 contract. A non-empty list describes a
+    // trained custom head, such as the six classes used by YOLO11s here.
+    std::vector<std::string> class_names;
+    bool use_letterbox = false;
 };
 
-// YOLOv8 后处理：把NPU输出的原始 box/cls 张量解码成检测框，按置信度过滤、NMS去重，
-// 坐标映射回原始帧尺寸。详细的张量布局和算法细节见 .cpp 各函数上方注释。
+// Decoded YOLO postprocess: box/cls tensors are already decoded by the model
+// graph. The class list and letterbox geometry are configurable so the same
+// implementation can serve the legacy COCO export and the YOLO11 six-class
+// export without changing the old model contract.
 class YoloPostprocess {
 public:
     explicit YoloPostprocess(const YoloConfig& cfg);

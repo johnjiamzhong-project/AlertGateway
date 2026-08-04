@@ -368,6 +368,7 @@ void PullStreamThread::run() {
 
         std::cout << "[PullStream] Successfully connected & opened decoder. Resolution: "
                   << codec_ctx->width << "x" << codec_ctx->height
+                  << ", Decoder: " << (selected_codec->name ? selected_codec->name : "unknown")
                   << ", Format: " << av_get_pix_fmt_name(codec_ctx->pix_fmt) << "\n" << std::flush;
 
         double source_fps = 0.0;

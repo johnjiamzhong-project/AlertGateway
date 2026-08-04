@@ -1,6 +1,6 @@
 # AlertGateway 项目记忆
 
-最后更新：2026-07-31
+最后更新：2026-08-04
 
 ## 使用规则
 
@@ -29,7 +29,7 @@ V4L2摄像头采集
 
 ## 当前已确认状态
 
-- Git分支：`test/4k-4ch-performance`；当前 HEAD 为 `39a08d4`（与本地 `master`、`origin/master` 一致）；当前工作区另有未提交的 README、4K 文档、4K 硬解测试脚本和记忆文件更新。
+- Git分支：`experiment/yolo-v11`（从 `test/4k-4ch-performance` 创建，用于 YOLO v11 测试）；其基线提交为 `3d0cb20`（与 `origin/test/4k-4ch-performance` 一致），父提交为 `master` 的 `39a08d4`；`feature_roi` 当前为 `033bb56`（与 `origin/feature_roi` 一致）。本轮 YOLO11 训练记录、4K/DMA-BUF、全局调度节流、候选配置、文档和测试入口已纳入本次提交，提交后工作区保持干净。
 - `b00d067` 已纳入检测框运动诊断、分析工具、实验配置/报告和对应记忆更新；生产视觉逻辑仍以
   `f3970aa` 为基线，诊断开关默认关闭。后续工作区变更不得直接清理或用 Git 回退覆盖。
 - 本地已有ARM64构建产物 `build/AlertGateway`。
@@ -2498,3 +2498,226 @@ The first automated 12/18 Mbps report was invalid because it used the old AlertG
   实时门槛。测试发布进程和板端解码进程已清理，SRS API 恢复为空。
 - 这次结果覆盖 Windows 本地源 → SRS → 板端 `.200/eth0` → 四路硬件 decoder 的完整实际
   拓扑；当前四路 4K 纯硬解目标已完成，不继续扩展到下游处理或画质/分辨率/帧率调整。
+
+## 2026-08-01 4K 完整推理第一阶段代码准备
+
+- 已修正 `InferThread` 的 RGA/CPU 预处理入口：普通整帧推理和 `infer_once` 不再直接假设
+  `Frame.raw_data` 有效，而是统一支持 CPU NV12/YUYV 与 MPP DMA-BUF；CPU fallback 会按
+  `dma_stride` 读取，并在访问 MPP buffer 时执行只读同步。
+- 已修正 `TilingTask::crop` 对 DMA-BUF/NV12 stride 的读取，并保留 `frame_id`、`pts_ms`，
+  为后续硬解帧 Tiling 兼容做准备；`PullStreamThread` 连接日志现在记录实际 decoder 名称。
+- 新增隔离候选配置 `config/config_4k_full_inference_candidate.json`：单路
+  3840×2160@30 硬解、保持 3840×2160 MPP 输出、`rockchip_dfl` 4K 模型、每 4 帧推理一次，
+  ROI/Tiling 关闭，结果使用 legacy 单路 RTMP 地址。该配置尚未上板或实流验证。
+- 为使用 `Frame` 的 MPP DMA API，`infer_camera_smoke` 和 `image_processing_smoke` 的
+  链接目标已补充 `librockchip_mpp`；AlertGateway 及所有 Smoke 目标交叉编译通过，JSON
+  校验和 `git diff --check` 通过。Smoke ARM64 二进制未在当前 x86 主机执行。
+- 下一步：仅部署该单路候选，验证解码→RGA→RKNN→MPP 4K 编码→RTMP/MQTT；通过后再复制为
+  四路 `channels[]` 配置并接入全局 NPU 调度。四路调度阶段仍不得启用 ROI/Tiling。
+- 新增 `tools/test/run_4k_full_inference_on_board.sh` 作为本阶段的隔离上板入口：它上传当前
+  `build/AlertGateway` 和候选配置到板端 `/tmp` 唯一路径，运行目录仍使用已有模型目录，结束后
+  只清理本次创建的临时文件，不覆盖生产二进制或配置；脚本语法检查通过。
+- 2026-08-01 前置实测：工作区直接访问 `192.168.0.168:1985` 超时，但通过 SSH 进入板端
+  `.200` 可访问 SRS API，返回 `{"streams":[]}`；板端候选模型和 SSH 均正常，当前无运行中的
+  `AlertGateway`。若工作区直连路由仍未恢复，下一步使用 `.200` SSH 本地端口转发，让本地发布
+  端访问 SRS，同时保持板端配置中的固定 `.168` 输入/输出地址不变。
+
+## 2026-08-01 单路 4K 完整推理实流 60 秒通过
+
+- 使用当前 `build/AlertGateway` 隔离上传至板端 `/tmp` 唯一路径，运行
+  `config/config_4k_full_inference_candidate.json`；板端工作目录仍使用已有模型目录，未覆盖生产
+  二进制或配置。SRS 未由脚本启动、停止或重启，运行结束后候选进程、临时文件和本地 SSH 转发均已清理。
+- 通过 SSH 本地端口转发让工作区发布端访问 SRS；板端配置保持固定的
+  `rtmp://192.168.0.168/live/testsrc2` 输入和 legacy `rtmp://192.168.0.168/live/alertgateway`
+  输出。输入视频确认是 H.264 3840×2160@30。
+- 板端日志明确为 `Decoder: h264_rkmpp, Format: nv12`。60 秒期间 `PullStats` 约 30 FPS，
+  `enc_drop=0`、`pace_drop=0`、队列 `0/0`；`EncodeStats` 约 29.7–30.4 FPS，约 18 Mbps，
+  `put_fail=0`、`out_drop=0`、队列 `0`；`StreamStats` 约 29.7–30.4 FPS，约 18 Mbps，
+  `write_fail=0`、队列 `0`。SRS 结果流确认 H.264 Main、3840×2160；推理日志持续出现，单次
+  `total` 约 35–43 ms，说明硬解帧已实际进入 RGA/RKNN/MPP 下游，而非只验证 decoder。
+- 仅见 FFmpeg 收尾时的 `Failed to update header with correct duration/filesize`，属于输入发布端
+  被测试脚本中断时的 FLV 尾部提示；没有 AlertGateway 的解码回退、RGA、RKNN、MPP、RTMP 或
+  MQTT 错误。完整本地日志：`/tmp/alertgateway_4k_full_1785554254_4278/`；SRS 收尾后恢复为空。
+- `check_srs_manual.sh` 新增可选 `SRS_CURL_NOPROXY`，默认行为不变；用于当前工作区代理环境下的
+  SSH 转发前置检查。下一步按原计划执行 180 秒单路稳定性基线，通过后再复制为多路调度配置。
+
+## 2026-08-01 单路 4K 完整推理 180 秒稳定性基线通过
+
+- 使用同一隔离上板脚本和同一候选配置运行 180 秒，日志目录为
+  `/tmp/alertgateway_4k_full_1785554988_4583/`；脚本退出码为 0，运行结束后板端
+  `AlertGateway` 进程为 0，SRS streams 恢复为空，本地 SSH 转发已清理。
+- 板端启动记录：`MqttThread: connected to tcp://192.168.0.168:1883`；拉流记录：
+  `Resolution: 3840x2160, Decoder: h264_rkmpp, Format: nv12`。共记录 17 个 Pull/Encode/Stream
+  统计窗口和 1224 条实际推理记录。各窗口输入、编码、输出约 30 FPS；`enc_drop=0`、
+  `put_fail=0`、`out_drop=0`、`write_fail=0`，队列无持续积压；SRS 最后快照的结果流仍为
+  H.264 Main 3840×2160、约 18 Mbps。
+- `infer_drop` 约 20–34/10 秒是 `infer_queue_.push_latest()` 替换旧帧的统计：NPU 单次约
+  35–43 ms，配置又设置 `infer_every_n_frames=4`，因此不是每个输入帧都调用 NPU；它没有造成
+  编码或 RTMP 输出丢帧。若后续目标改成逐帧 NPU 推理，需要单独做 `infer_every_n_frames=1`
+  的性能评估，不能把当前 30 FPS 输出基线直接等同于 30 FPS 逐帧推理。
+- 仅见测试发布进程收尾时的 FLV duration/filesize 提示，无 AlertGateway 解码回退、RGA、RKNN、
+  MPP、RTMP 或 MQTT 连接错误。单路 4K 完整推理稳定性基线已通过，下一步进入 2 路、4 路全局
+  NPU 调度；多路阶段继续关闭 ROI/Tiling，并遵守固定独立 RTMP 输出地址模板。
+
+## 2026-08-01 2/4 路 4K 全局 NPU 调度实测
+
+- 新增 `tools/test/run_4k_multi_candidate_on_board.sh`，通过 `CHANNEL_COUNT=2/4` 从
+  `config/config_multi_4ch_scheduler_4k_candidate.json` 生成对应 channel 子集；当前模板四路
+  source 均已显式 `hardware_decode=true`，输入/输出均保持 3840×2160，输出地址遵守固定的
+  `rtmp://192.168.0.168/live/alertgateway_channel_{id}`。测试仍只检查并使用用户手动启动的 SRS。
+- 2 路 4K@30 60 秒运行日志：`/tmp/alertgateway_4k_multi_2_1785556181_5446/`。两路均为
+  `Decoder: h264_rkmpp, Format: nv12`，scheduler 全局实际约 14 FPS、每路约 7 FPS，
+  `failures=0`、`stale_dropped=0`；两路编码/推流约 30 FPS、约 8 Mbps，`enc_drop=0`、
+  `put_fail=0`、`out_drop=0`、`write_fail=0`，MQTT 两路均连接成功。
+- 4 路 4K@30 60 秒运行日志：`/tmp/alertgateway_4k_multi_4_1785556805_5560/`。SRS 输入四路
+  均为 H.264 3840×2160，输出四路均为 H.264 Main 3840×2160；四路 decoder 均为
+  `h264_rkmpp`，scheduler 完成数与派发数一致、`failures=0`、`stale_dropped=0`，四路编码
+  和 RTMP 写入均无 `enc_drop/put_fail/out_drop/write_fail`。这证明多路硬解→RGA→共享 NPU→MPP→
+  独立 RTMP 的功能闭环已连通。
+- 但四路性能没有达到当前配置目标：scheduler 全局 `busy_ratio=0.98–0.99`、NPU 平均约
+  31.5–33.9 ms，每路实际推理约 4.8–5.3 FPS，低于每路目标 7 FPS；结果流 SRS 最后快照约
+  1430/1460/1447/1477 帧（有效窗口约 50 秒，约 28.6–29.5 FPS），部分窗口降到约 27 FPS。
+  因此不能把当前配置宣称为“四路 4K@30 实时通过”；瓶颈是完整四路 4K 解码、NV12/RGA 前处理、
+  共享 NPU 和 MPP 编码的总资源预算，单一 Scheduler 不能消除它。
+- 当前决策：2 路 4K@30 已通过；4 路只算功能闭环、性能未通过。暂不进入 ROI/Tiling，下一步先
+  对四路做明确容量档位比较（每路较低 `target_infer_fps`、真实 4K@15 输入或降输出分辨率），
+  并记录目标是“每路实时视频”还是“每路 7 FPS 检测”，再固定最终多路配置。
+
+## 2026-08-01 四路 4K target=5 容量诊断
+
+- 新增诊断配置 `config/config_multi_4ch_scheduler_4k_target5_candidate.json`：保持四路
+  3840×2160@30 输入、4K MPP 输出、硬解和独立 RTMP 地址不变，只把每路 `target_infer_fps`
+  从 7 降为 5、全局预算从 29 降为 21；原 target=7 配置未修改。
+- 运行日志：`/tmp/alertgateway_4k_multi_4_1785557072_5931/`。四路均正常启动，scheduler
+  每路实际约 4.7–5.0 FPS、`failures=0`、`stale_dropped=0`，全局 `busy_ratio=0.92–0.97`；
+  编码/推流大部分窗口约 30 FPS，`enc_drop=0`、`put_fail=0`、`out_drop=0`、`write_fail=0`。
+- 但 channel 1/3 在部分窗口仍约 27 FPS，SRS 最后快照结果帧约 1447/1483/1437/1466（有效
+  窗口约 50 秒），所以降低 NPU 预算只解决了“每路 5 FPS 检测预算”，没有单独解决四路完整
+  4K 解码、NV12/RGA 前处理和 MPP 编码的总吞吐波动。当前最终结论仍是：2 路 4K@30 通过；
+  4 路 4K 功能闭环通过但严格实时性能未通过。
+- 下一步不进入 ROI/Tiling；先固定产品目标（四路实时视频优先，或四路检测 FPS 优先），然后
+  在已有 4K→1080 候选/真实 4K@15 输入容量档位中择一做对照。若需要保持四路 4K@30 全链路，
+  还需专门解决多路硬解/媒体内存/MPP 总吞吐，不能只继续调整 Scheduler 数字。
+
+## 2026-08-01 四路 4K 全局节流与固定相位错峰
+
+- `NpuInferenceScheduler` 已实现真正的全局派发节流：`npu_scheduler.global_target_fps` 形成全局
+  slot 周期，而不是只校验各路目标和；每路调度按绝对时间轴推进，执行过久时跳过已错过周期，
+  不追赶积压形成连续突发。
+- `ModelConfig`/`NpuChannelConfig` 新增 `schedule_phase_ms`。四路 4 FPS 候选使用
+  `0/62/125/187 ms` 相位、全局 `16 FPS`、`max_frame_age_ms=150`。主机原生
+  `npu_scheduler_smoke` 通过全局派发最小间隔、相位顺序、latest mailbox、过期帧和停止生命周期测试；
+  交叉编译、JSON 与 `git diff --check` 均通过。
+- 四路 4K `target=4/global=16` 90 秒板端实测日志为
+  `/tmp/alertgateway_4k_multi_4_1785558419_7185/`。四路均明确使用 `h264_rkmpp`、NV12、
+  3840×2160；每路 scheduler 实际约 4.0 FPS，`failures=0`，稳定窗口 `busy_ratio` 约
+  `0.72–0.76`，NPU P95 约 `34–39 ms`。
+- 同一轮四路视频最后 10 秒 SRS 帧增量约 `298/301/301/302`，输出约 30 FPS/路、约 8 Mbps，
+  `enc_drop=0`、`put_fail=0`、`out_drop=0`、`write_fail=0`，无 RGA/RKNN/MPP/RTMP/MQTT 错误；
+  板端候选进程已退出，SRS 恢复为空。
+- 4 FPS 只能作为稳定容量基线，不能作为最终视觉配置：检测框每 250 ms 才获得一次新检测，当前
+  跟踪器不会在检测间隔内连续预测位置，移动目标会出现停顿后跳变。用户已明确不接受该检测刷新率。
+  下一步应用新节流/相位机制公平复测 `target=5/global=20`；若仍不够顺滑，再增加低成本帧间运动
+  跟踪/位置插值，而不是直接把四路目标推回 6–7 FPS。
+
+## 2026-08-03 分支与工作区审计
+
+- 本地分支与远程跟踪引用均一致：`master=39a08d4`、`feature_roi=033bb56`、`test/4k-4ch-performance=3d0cb20`；当前测试分支比 `master` 多四路 4K 纯硬解验证提交，未落后主线。
+- `master` 是多路 `ChannelPipeline`/全局 NPU Scheduler 主线，默认 `run.sh` 为单路 4K 候选；`feature_roi` 额外保留 `config_4k_roi_candidate_20260720.json` 和 ROI/Tiling 默认实验入口；测试分支没有引入新的 C++ 主线差异。
+- 当前工作区相对 `3d0cb20` 有 17 个已跟踪文件修改、7 个未跟踪候选/文档/脚本；变更集中于 MPP DMA-BUF/stride 读取、全局 Scheduler 绝对时间节流与相位、4K 候选入口和文档，不应在未审查前清理或回退。
+- 当前工作区 `cmake --build build -j2` 已通过；生成的 `AlertGateway`、各 Smoke 目标均为 ARM64 ELF，不能在 x86 主机直接执行。16 个配置 JSON、`tools/test/*.sh` 的 shell 语法和 `git diff --check` 均已通过；有效的多路输出地址均符合 `rtmp://192.168.0.168/live/alertgateway_channel_{channel_id}`，旧平面单路仍使用 `rtmp://192.168.0.168/live/alertgateway`。
+- 仓库入口 `config/config.json` 当前选择 `config_4k_18mbps.json`；V4L2 配置仍保留为独立差异配置，不能把 4K 候选的通过结果等同于 V4L2 生产模型已切换。
+- 最新决策保持不变：四路 4K 纯硬解已通过，单路/双路完整推理已通过；四路完整推理目前只有功能闭环和 4 FPS 视频容量基线，尚未达到用户接受的检测刷新率或严格四路 4K@30 全链路验收。下一步是用当前 Scheduler 复测 `target=5/global=20`，暂不启用 ROI/Tiling，也不宣称四路 4K 产品化完成。
+
+## 2026-08-04 YOLO v11 4K 单路验证目标
+
+- 用户已明确将 `experiment/yolo-v11` 分支的首阶段目标限定为：先验证 YOLO v11 的 4K 单路完整链路（硬解→预处理→RKNN→MPP 编码→固定单路 RTMP），暂不进入双路或多路并发。
+- 启动本轮工作时，仓库及已登记的 `/home/rambos/yolov8_models/`、`/home/rambos/datasets/` 模型路径中尚未发现明确的 YOLO v11/YOLO11 `.pt`、`.onnx` 或 `.rknn` 产物；当时现有单路 4K 入口仍使用 YOLOv8 4K 专用 RKNN。
+- 当前 C++ `rockchip_dfl` 路径要求 640×640、九个 INT8 输出（3 个尺度各包含 DFL box、class score、sum），且类别数为 6 或 80。YOLO v11 模型必须先满足该输出契约，或先完成独立导出/后处理适配，才能进行板端单路验证。
+
+## 2026-08-04 YOLO11s 4K 单路完整验证完成
+
+- 已在 `experiment/yolo-v11` 分支使用官方 YOLO11s 权重开始训练；权重来源为 Ultralytics assets
+  `v8.4.0/yolo11s.pt`，训练权重和中间产物保存在 `/tmp/alertgateway_yolo11_4k/`，没有覆盖仓库或现有
+  YOLOv8 模型。沿用六类冻结 4K 数据：408 张 train、82 张 val，固定 final test 为 166 张图/221 个框。
+- YOLO11s 20 epoch、640、batch 4 的 val 结果为 Precision 80.2%、Recall 78.5%、mAP50 82.7%、
+  mAP50-95 59.2%。候选已据此固定，之后才执行 final test；final test 实际只完成一次有效评估（CPU，
+  因当前会话 CUDA 不可用，第一次 GPU 命令在读取图片前退出），结果为 Precision 82.5%、Recall 75.8%、
+  mAP50 85.52%、mAP50-95 53.69%；六类 AP50 依次为 69.37/83.33/75.22/97.72/96.63/90.82%。
+- 标准 YOLO11 ONNX 输出为 `[1,10,8400]`；图中保留的两个独立节点为解码框
+  `/model.23/Mul_2_output_0`（`[1,4,8400]`）和 Sigmoid 类别
+  `/model.23/Sigmoid_output_0`（`[1,6,8400]`）。新增 `yolo11_decoded` 输出契约，converter 支持
+  按这两个节点分别加载，避免 box（约 640 像素）和 class（0–1）共享 INT8 scale。
+- `YoloPostprocess` 已支持自定义六类和 letterbox 反算；`InferThread`、`RknnNpuExecutor` 支持
+  `yolo11_decoded`，旧 `decoded`/`rockchip_dfl` 分支保留；`rknn_benchmark` 增加 YOLO11 两输出 smoke
+  后处理。`tools/test/run_4k_full_inference_on_board.sh` 增加 `MODEL_LOCAL`/`MODEL_REL`，可将候选模型
+  临时上传到板端并拒绝覆盖同名文件，收尾只删除本次文件。
+- 交叉编译通过：`cmake --build build -j2`，主程序和 smoke/benchmark 均成功；`git diff --check`、
+  shell/JSON 校验通过。INT8 RKNN 为约 11.8 MB；板端模型 smoke 查询到 1 输入、2 输出，输出为
+  `1x4x8400`/`1x6x8400`，box/class scale 为 2.50464/0.00346147；50 次 NPU wall mean 33.623 ms，
+  六类后处理约 0.270 ms。
+- 已完成 60 秒隔离板端单路完整链路，日志为 `/tmp/alertgateway_yolo11_4k/board_run3/`：
+  3840×2160 H.264 `h264_rkmpp`/NV12 硬解，C++ 明确打印 `Model output layout=yolo11_decoded`；
+  395 次推理平均 CPU 11.485 ms、NPU 34.380 ms、后处理 0.470 ms、总计 46.392 ms。输入/输出约
+  30 FPS，最终 `StreamStats` 约 30.30 FPS、18.27 Mbps，`write_fail=0`；Pull/Encode 均无丢帧或
+  队列积压，SRS 的固定单路结果地址 `rtmp://192.168.0.168/live/alertgateway` active。仅有发布端
+  收尾时常见的 FLV duration/filesize 提示，无 AlertGateway 解码/RGA/RKNN/MPP/RTMP/MQTT 错误。
+- 板端候选模型、临时二进制、配置和进程已清理，SRS streams 收尾恢复为空；没有切换生产配置，
+  没有进入双路/多路，也没有提交或推送分支。下一步如继续，应先与现有 YOLOv8 4K 基线做同口径精度和
+  观看效果对比，再决定是否把候选 RKNN 放入受控模型目录或进入多路实验；当前单路 YOLO11 验证已完成。
+
+## 2026-08-04 YOLO11s 变慢原因与优化方向
+
+- 针对用户反馈的“比之前慢”，在同一块板、同一 `core=012`、SRAM、100 次 warmup/benchmark
+  口径下对比临时 RKNN：YOLO11 的 `rknn_run_wall` mean/median 为 `39.844/39.837 ms`，旧
+  YOLOv8 4K 模型为 `30.034/30.486 ms`；算子表的每帧总时间为 `34.348 ms` 对 `25.600 ms`。
+  这与完整 4K 实流中 YOLO11 NPU `34.380 ms`、旧模型约 `26.67 ms` 的差异一致，不是 SRS、解码
+  或调度偶发抖动。
+- YOLO11 算子热点为 `ConvExSwish=23.652 ms`、`exSDPAttention=2.363 ms`、检测头
+  `exSoftmax13=2.061 ms`，另有 CPU `Transpose=0.744 ms`；旧 YOLOv8 没有 attention/DFL
+  softmax 这两项，主要为 `ConvExSwish=22.162 ms`。板端 `rockchip-performance.service` 当前为
+  active，CPU 三组 policy 和 NPU governor 均为 `performance`，因此调频不是本次变慢原因。
+- YOLO11 当前 CPU/RGA/后处理并非主瓶颈：完整实流 CPU 均值约 `11.485 ms`、后处理约 `0.470 ms`，
+  旧模型约为 `10.878 ms`、`1.121 ms`；不要先在 C++ NMS、SRS 或输出获取上做无效微优化。
+- 后续优化按风险/收益排序：先训练并评估 `YOLO11n`；再评估导出检测头原始 DFL logits、将 DFL
+  softmax/解码移到 CPU 的专用输出布局；随后才尝试 576/512 输入尺寸并以 final test 精度门禁；若
+  必须保留 YOLO11s 精度，再做 C2PSA/attention 消融或轻量化结构微调。每个候选都必须重新做
+  ONNX/RKNN 算子 benchmark 和 4K 实流验证，不能仅凭 FLOPs 或模型文件大小判断更快。
+
+## 2026-08-04 YOLO11n 第一阶段优化完成
+
+- 默认沙箱内没有 `/dev/nvidia*`，PyTorch 只能看到 `cuda_available=False`；经授权在沙箱外只做
+  训练环境检查确认 CUDA 可用：`torch 2.4.0+cu121`、`cuda_available=True`、单卡
+  `NVIDIA GeForce GTX 1650 SUPER`。因此 YOLO11n 训练单独使用 CUDA:0，写入
+  `/tmp/alertgateway_yolo11_4k/runs/yolo11n_4k_photos_20e_cuda/`，没有使用此前中断的 CPU 目录。
+- 沿用同一冻结 4K 数据集和 untouched final test。官方 YOLO11n 20 epoch、640×640、batch 4 的
+  val 为 Precision 75.2%、Recall 79.6%、mAP50 80.4%、mAP50-95 61.3%；final test 只执行
+  一次有效评估，结果为 Precision 77.5%、Recall 77.3%、mAP50 86.05%、mAP50-95 54.35%。
+  六类 AP50 为 `73.25/81.57/81.13/96.11/86.91/97.37%`（cell phone/cup/keyboard/mouse/
+  laptop/book），相对 YOLO11s 的 mAP50 `85.52%`、mAP50-95 `53.69%` 均未下降。
+- 独立产物为 `/tmp/alertgateway_yolo11_4k/runs/yolo11n_4k_photos_20e_cuda/weights/best.onnx`
+  和 `/tmp/alertgateway_yolo11_4k/yolo11n_4k_int8.rknn`；RKNN 约 4.8 MB，输入为 640×640
+  NHWC INT8，两个输出仍为 `1×4×8400`/`1×6×8400`，box/class scale 为
+  `2.53664/0.00390128`，工具报告所有层均为 INT8，没有 float/fp16 fallback。新增隔离配置
+  `config/config_4k_yolo11n_candidate.json`，模型布局为 `yolo11_decoded`，单路输出仍为固定
+  legacy 地址 `rtmp://192.168.0.168/live/alertgateway`。
+- 同一块板、`core=012`、SRAM、performance governor 下完成 300 次离线 benchmark：NPU
+  `19.779 ms`，outputs_get `0.197 ms`，YOLO11 后处理 `0.195 ms`，run+get+post
+  `20.171 ms`。相比 YOLO11s 的 NPU `34.380 ms`，下降约 39.8%；相比旧 YOLOv8 的
+  `26.670 ms`，也下降约 25.8%。输出契约和六类后处理均通过。
+- 使用 `tools/test/run_4k_full_inference_on_board.sh` 完成 60 秒隔离单路 SRS 全链路，日志为
+  `/tmp/alertgateway_yolo11_4k/board_run_yolo11n/`。输入为 3840×2160@30 H.264，板端明确为
+  `h264_rkmpp`/NV12；400 次推理均值 CPU `10.9918 ms`、NPU `20.6989 ms`、转换/预处理
+  `0.4385 ms`、总计 `32.1855 ms`。稳定窗口输入、编码、输出约 30 FPS，输出约 18 Mbps，
+  `enc_drop=0`、`put_fail=0`、`out_drop=0`、`write_fail=0`。SRS 结果流在运行中 active，
+  3840×2160 H.264 Main 输出可见；收尾后 SRS API 为 `streams: []`。
+- 日志中 `infer_drop` 仍有约 24–31/10 秒，这是当前 `infer_every_n_frames=4` 下
+  `push_latest()` 替换旧检测帧的队列统计，不是编码或 RTMP 丢帧；不能把它解释为输出链路故障。
+  测试发布端停止时出现的 `Failed to update header with correct duration/filesize` 仍是 FLV
+  收尾提示，未发现 AlertGateway 解码、RGA、RKNN、MPP、RTMP 或 MQTT 错误。
+- 候选进程、板端临时模型目录中的 YOLO11n 文件和本轮临时部署文件均已清理；未修改生产配置、未
+  替换生产模型、未提交或推送分支。当前决策是：YOLO11n 作为 YOLO11 单路首选候选，先做受控
+  观看/稳定性确认；若必须保留 YOLO11s 的模型规模，再执行计划中的 `yolo11_raw` DFL 优化，
+  否则不继续为 YOLO11s 的 Attention 图做无必要的微优化，也不进入多路实验。
+- 详细测试过程、执行口径、对比表、日志位置和清理结果已整理到
+  `docs/4k/YOLO11n-4K单路测试报告.md`；优化计划入口为 `docs/4k/YOLO11性能优化计划.md`。

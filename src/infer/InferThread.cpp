@@ -8,6 +8,27 @@
 #include <ctime>
 #include <nlohmann/json.hpp>
 using json = nlohmann::json;
+
+namespace {
+
+constexpr const char* kYolo11ClassNames[] = {
+    "cell phone", "cup", "keyboard", "mouse", "laptop", "book"
+};
+
+bool is_decoded_layout(const std::string& layout) {
+    return layout == "decoded" || layout == "yolo11_decoded";
+}
+
+bool is_yolo11_decoded_layout(const std::string& layout) {
+    return layout == "yolo11_decoded";
+}
+
+bool uses_letterbox(const std::string& layout) {
+    return layout == "rockchip_dfl" || layout == "yolo11_decoded";
+}
+
+}  // namespace
+
 static std::string encode_base64(const std::vector<uint8_t>& bytes) {
     static const char table[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     std::string out;
@@ -52,7 +73,7 @@ void InferThread::start() {
         last_report_time_ = std::chrono::steady_clock::now();
         running_ = true;
         npu_scheduler_->register_channel(
-            {cfg_.channel_id, cfg_.target_infer_fps, cfg_.npu_weight},
+            {cfg_.channel_id, cfg_.target_infer_fps, cfg_.npu_weight, cfg_.schedule_phase_ms},
             [this](const NpuInferenceResult& result) { on_scheduled_result(result); });
         scheduler_registered_ = true;
         thread_ = std::thread(&InferThread::run_scheduled, this);
@@ -64,7 +85,14 @@ void InferThread::start() {
     yolo_cfg.iou_threshold    = cfg_.iou_threshold;
     yolo_cfg.target_classes   = cfg_.target_classes;
     yolo_cfg.model_input_size = 640;
-    if (cfg_.output_layout == "decoded") {
+    if (is_yolo11_decoded_layout(cfg_.output_layout)) {
+        yolo_cfg.class_names = {
+            kYolo11ClassNames[0], kYolo11ClassNames[1], kYolo11ClassNames[2],
+            kYolo11ClassNames[3], kYolo11ClassNames[4], kYolo11ClassNames[5]
+        };
+        yolo_cfg.use_letterbox = true;
+        decoded_postprocess_ = std::make_unique<YoloPostprocess>(yolo_cfg);
+    } else if (cfg_.output_layout == "decoded") {
         decoded_postprocess_ = std::make_unique<YoloPostprocess>(yolo_cfg);
     } else if (cfg_.output_layout == "rockchip_dfl") {
         rockchip_postprocess_ = std::make_unique<RockchipYoloPostprocess>(yolo_cfg);
@@ -203,21 +231,24 @@ bool InferThread::load_model() {
         }
     }
 
-    if (cfg_.output_layout == "decoded") {
+    if (is_decoded_layout(cfg_.output_layout)) {
         if (n_output_ != 2) {
-            std::cerr << "decoded layout requires 2 outputs, got " << n_output_ << "\n";
+            std::cerr << cfg_.output_layout << " layout requires 2 outputs, got "
+                      << n_output_ << "\n";
             return false;
         }
+        const int class_count = is_yolo11_decoded_layout(cfg_.output_layout) ? 6 : 80;
         for (int i = 0; i < n_output_; ++i) {
             const auto& attr = output_attrs_[i];
             if (attr.n_elems == 4 * 8400) box_output_idx_ = i;
-            else if (attr.n_elems == 80 * 8400) cls_output_idx_ = i;
+            else if (attr.n_elems == class_count * 8400) cls_output_idx_ = i;
         }
         if (box_output_idx_ < 0 || cls_output_idx_ < 0) {
-            std::cerr << "decoded layout box/class outputs not found\n";
+            std::cerr << cfg_.output_layout << " layout box/class outputs not found\n";
             return false;
         }
-        std::cout << "Model output layout=decoded box=" << box_output_idx_
+        std::cout << "Model output layout=" << cfg_.output_layout
+                  << " box=" << box_output_idx_
                   << " cls=" << cls_output_idx_ << "\n" << std::flush;
     } else {
         std::string validation_error;
@@ -251,18 +282,40 @@ bool InferThread::load_model() {
     return true;
 }
 
+class MppReadGuard {
+public:
+    explicit MppReadGuard(const Frame& frame) : frame_(frame) {
+        if (frame_.dma_buffer && frame_.dma_buffer->buffer) {
+            mpp_buffer_sync_ro_begin(frame_.dma_buffer->buffer);
+            synced_ = true;
+        }
+    }
+
+    ~MppReadGuard() {
+        if (synced_) mpp_buffer_sync_ro_end(frame_.dma_buffer->buffer);
+    }
+
+private:
+    const Frame& frame_;
+    bool synced_ = false;
+};
+
 // CPU 路径：NV12 (4:2:0 Semi-Planar) → RGB888 颜色空间转换，按 BT.601 标准公式。
-// 仅作为 RGA 硬件转换失败时的兜底。
-static void nv12_to_rgb(const uint8_t* nv12, uint8_t* rgb, int width, int height) {
+// 仅作为 RGA 硬件转换失败时的兜底；支持普通连续内存和 MPP DMA-BUF 映射。
+static void nv12_to_rgb(const Frame& frame, uint8_t* rgb, int width, int height) {
+    MppReadGuard read_guard(frame);
+    const uint8_t* nv12 = frame.data();
+    if (!nv12) return;
+    const int stride = frame.dma_stride > 0 ? frame.dma_stride : frame.width;
     auto clamp = [](int v) -> uint8_t {
         return static_cast<uint8_t>(v < 0 ? 0 : (v > 255 ? 255 : v));
     };
     const uint8_t* y_plane = nv12;
-    const uint8_t* uv_plane = nv12 + width * height;
+    const uint8_t* uv_plane = nv12 + stride * height;
     for (int i = 0; i < height; i++) {
         for (int j = 0; j < width; j++) {
-            int y = y_plane[i * width + j];
-            int uv_idx = (i / 2) * width + (j & ~1);
+            int y = y_plane[i * stride + j];
+            int uv_idx = (i / 2) * stride + (j & ~1);
             int u = uv_plane[uv_idx];
             int v = uv_plane[uv_idx + 1];
 
@@ -282,13 +335,17 @@ static void nv12_to_rgb(const uint8_t* nv12, uint8_t* rgb, int width, int height
 // 只在 RGA 硬件转换失败时作为兜底调用（见 rga_yuyv_to_rgb_resize 的返回值检查），
 // 正常情况下不会走这里，纯CPU计算比RGA慢很多。
 // YUYV422 每2个像素共享一组 U/V，所以内层循环 j 每次步进2，一次处理一对像素(y0,y1)。
-static void yuyv_to_rgb(const uint8_t* yuyv, uint8_t* rgb, int width, int height) {
+static void yuyv_to_rgb(const Frame& frame, uint8_t* rgb, int width, int height) {
+    MppReadGuard read_guard(frame);
+    const uint8_t* yuyv = frame.data();
+    if (!yuyv) return;
+    const int stride = frame.dma_stride > 0 ? frame.dma_stride : frame.width * 2;
     auto clamp = [](int v) -> uint8_t {
         return static_cast<uint8_t>(v < 0 ? 0 : (v > 255 ? 255 : v));
     };
     for (int i = 0; i < height; i++) {
         for (int j = 0; j < width; j += 2) {
-            int base = (i * width + j) * 2;
+            int base = i * stride + j * 2;
             int y0 = yuyv[base],   u = yuyv[base+1];
             int y1 = yuyv[base+2], v = yuyv[base+3];
             int c0 = y0-16, c1 = y1-16, d = u-128, e = v-128;
@@ -323,11 +380,18 @@ static void resize_rgb(const uint8_t* src, int sw, int sh,
 // 返回 false 时 dst 内容不可信，调用方应回退到 CPU 路径。
 // RGA 硬件一次完成 YUV (YUYV 或 NV12) -> RGB888 + 缩放（整图拉伸，不做 letterbox）。
 // 返回 false 时 dst 内容不可信，调用方应回退到 CPU 路径。
-static bool rga_yuv_to_rgb_resize(const uint8_t* src, int sw, int sh, PixelFormat fmt,
-                                   const TileRect* region, uint8_t* dst, int dw, int dh) {
+static bool rga_yuv_to_rgb_resize(const Frame& frame, const TileRect* region,
+                                   uint8_t* dst, int dw, int dh) {
+    const int sw = frame.width;
+    const int sh = frame.height;
+    const PixelFormat fmt = frame.pixel_format;
+    const uint8_t* src = frame.data();
+    if (!src && frame.buffer_fd() < 0) return false;
     int rga_fmt = (fmt == PixelFormat::NV12) ? RK_FORMAT_YCbCr_420_SP : RK_FORMAT_YUYV_422;
-    rga_buffer_t src_buf = wrapbuffer_virtualaddr(
-        const_cast<uint8_t*>(src), sw, sh, rga_fmt);
+    rga_buffer_t src_buf = frame.buffer_fd() >= 0
+        ? wrapbuffer_fd(frame.buffer_fd(), sw, sh, rga_fmt,
+                        frame.dma_stride > 0 ? frame.dma_stride : sw, sh)
+        : wrapbuffer_virtualaddr(const_cast<uint8_t*>(src), sw, sh, rga_fmt);
     rga_buffer_t dst_buf = wrapbuffer_virtualaddr(dst, dw, dh, RK_FORMAT_RGB_888);
     rga_buffer_t pat_buf{};
 
@@ -382,15 +446,22 @@ static void resize_rgb_letterbox(const uint8_t* src, int sw, int sh,
 
 // RGA 硬件一次完成 YUV (YUYV 或 NV12) -> RGB888 + 缩放并补 114 灰边（Letterbox）。
 // 返回 false 时 dst 内容不可信，调用方应回退到 CPU 路径。
-static bool rga_yuv_to_rgb_letterbox(const uint8_t* src, int sw, int sh, PixelFormat fmt,
-                                     const TileRect* region, uint8_t* dst, int dw, int dh) {
+static bool rga_yuv_to_rgb_letterbox(const Frame& frame, const TileRect* region,
+                                     uint8_t* dst, int dw, int dh) {
+    const int sw = frame.width;
+    const int sh = frame.height;
+    const PixelFormat fmt = frame.pixel_format;
+    const uint8_t* src = frame.data();
+    if (!src && frame.buffer_fd() < 0) return false;
     const TileRect full{0, 0, sw, sh};
     const TileRect& source = region ? *region : full;
     const auto box = letterbox_geometry(source.width, source.height, dw, dh);
     std::fill(dst, dst + static_cast<size_t>(dw) * dh * 3, 114);
     int rga_fmt = (fmt == PixelFormat::NV12) ? RK_FORMAT_YCbCr_420_SP : RK_FORMAT_YUYV_422;
-    rga_buffer_t src_buf = wrapbuffer_virtualaddr(
-        const_cast<uint8_t*>(src), sw, sh, rga_fmt);
+    rga_buffer_t src_buf = frame.buffer_fd() >= 0
+        ? wrapbuffer_fd(frame.buffer_fd(), sw, sh, rga_fmt,
+                        frame.dma_stride > 0 ? frame.dma_stride : sw, sh)
+        : wrapbuffer_virtualaddr(const_cast<uint8_t*>(src), sw, sh, rga_fmt);
     rga_buffer_t dst_buf = wrapbuffer_virtualaddr(dst, dw, dh, RK_FORMAT_RGB_888);
     rga_buffer_t pat_buf{};
     im_rect srect{source.x, source.y, source.width, source.height};
@@ -574,18 +645,16 @@ void InferThread::run() {
 
                 // YUYV/NV12 → RGB888 + 缩放，直接写入 RKNN 输入 DMA 内存。
                 // RGA 硬件优先，失败时回退到 CPU 路径。
-                bool use_letterbox = cfg_.output_layout == "rockchip_dfl";
+                bool use_letterbox = uses_letterbox(cfg_.output_layout);
                 bool rga_ok = use_letterbox
-                    ? rga_yuv_to_rgb_letterbox(frame.raw_data.data(), frame.width, frame.height, frame.pixel_format,
-                                                nullptr, input_buf, model_width_, model_height_)
-                    : rga_yuv_to_rgb_resize(frame.raw_data.data(), frame.width, frame.height, frame.pixel_format,
-                                             nullptr, input_buf, model_width_, model_height_);
+                    ? rga_yuv_to_rgb_letterbox(frame, nullptr, input_buf, model_width_, model_height_)
+                    : rga_yuv_to_rgb_resize(frame, nullptr, input_buf, model_width_, model_height_);
                 if (!rga_ok) {
                     rgb_buf.resize(frame.width * frame.height * 3);
                     if (frame.pixel_format == PixelFormat::NV12) {
-                        nv12_to_rgb(frame.raw_data.data(), rgb_buf.data(), frame.width, frame.height);
+                        nv12_to_rgb(frame, rgb_buf.data(), frame.width, frame.height);
                     } else {
-                        yuyv_to_rgb(frame.raw_data.data(), rgb_buf.data(), frame.width, frame.height);
+                        yuyv_to_rgb(frame, rgb_buf.data(), frame.width, frame.height);
                     }
                     if (use_letterbox)
                         resize_rgb_letterbox(rgb_buf.data(), frame.width, frame.height,
@@ -615,13 +684,13 @@ void InferThread::run() {
                     std::vector<rknn_output> outputs(static_cast<size_t>(n_output_));
                     for (int i = 0; i < n_output_; ++i) {
                         outputs[i].index = i;
-                        outputs[i].want_float = cfg_.output_layout == "decoded";
+                        outputs[i].want_float = is_decoded_layout(cfg_.output_layout);
                         outputs[i].is_prealloc = 0;
                     }
                     int get_ret =
                         rknn_outputs_get(ctx_, n_output_, outputs.data(), nullptr);
                     if (get_ret == RKNN_SUCC) {
-                        if (cfg_.output_layout == "decoded") {
+                        if (is_decoded_layout(cfg_.output_layout)) {
                             constexpr int N_ANCHORS = 8400;
                             const float* box = static_cast<const float*>(
                                 outputs[box_output_idx_].buf);
@@ -700,14 +769,12 @@ void InferThread::run() {
 std::vector<Detection> InferThread::infer_once(const Frame& frame, const TileRect* region) {
     // ROI Tiling 与普通推理共用同一块 RKNN 输入 DMA 内存，避免临时输入缓冲区复制。
     auto* input = static_cast<uint8_t*>(input_mem_->virt_addr);
-    bool letterbox = cfg_.output_layout == "rockchip_dfl";
+    bool letterbox = uses_letterbox(cfg_.output_layout);
     const int source_width = region ? region->width : frame.width;
     const int source_height = region ? region->height : frame.height;
     bool ok = letterbox
-        ? rga_yuv_to_rgb_letterbox(frame.raw_data.data(), frame.width, frame.height, frame.pixel_format,
-                                   region, input, model_width_, model_height_)
-        : rga_yuv_to_rgb_resize(frame.raw_data.data(), frame.width, frame.height, frame.pixel_format,
-                                region, input, model_width_, model_height_);
+        ? rga_yuv_to_rgb_letterbox(frame, region, input, model_width_, model_height_)
+        : rga_yuv_to_rgb_resize(frame, region, input, model_width_, model_height_);
     if (!ok) {
         if (region) {
             TilingTask tiling_task(TilingConfig{true, 1, 1, 0.0f, 0.45f});
@@ -716,9 +783,9 @@ std::vector<Detection> InferThread::infer_once(const Frame& frame, const TileRec
         }
         std::vector<uint8_t> rgb_buf(source_width * source_height * 3);
         if (frame.pixel_format == PixelFormat::NV12) {
-            nv12_to_rgb(frame.raw_data.data(), rgb_buf.data(), source_width, source_height);
+            nv12_to_rgb(frame, rgb_buf.data(), source_width, source_height);
         } else {
-            yuyv_to_rgb(frame.raw_data.data(), rgb_buf.data(), source_width, source_height);
+            yuyv_to_rgb(frame, rgb_buf.data(), source_width, source_height);
         }
         if (letterbox) {
             resize_rgb_letterbox(rgb_buf.data(), source_width, source_height, input, model_width_, model_height_);
@@ -730,10 +797,10 @@ std::vector<Detection> InferThread::infer_once(const Frame& frame, const TileRec
     if (sync_ret != RKNN_SUCC) return {};
     if (rknn_run(ctx_, nullptr) != RKNN_SUCC) return {};
     std::vector<rknn_output> outputs(static_cast<size_t>(n_output_));
-    for (int i=0;i<n_output_;++i) { outputs[i].index=i; outputs[i].want_float=cfg_.output_layout=="decoded"; outputs[i].is_prealloc=0; }
+    for (int i=0;i<n_output_;++i) { outputs[i].index=i; outputs[i].want_float=is_decoded_layout(cfg_.output_layout); outputs[i].is_prealloc=0; }
     std::vector<Detection> detections;
     if (rknn_outputs_get(ctx_,n_output_,outputs.data(),nullptr)==RKNN_SUCC) {
-        if (cfg_.output_layout=="decoded") {
+        if (is_decoded_layout(cfg_.output_layout)) {
             detections=decoded_postprocess_->process(static_cast<const float*>(outputs[box_output_idx_].buf),
                 static_cast<const float*>(outputs[cls_output_idx_].buf),8400,source_width,source_height);
         } else detections=rockchip_postprocess_->process(outputs,output_attrs_,model_width_,model_height_,source_width,source_height);

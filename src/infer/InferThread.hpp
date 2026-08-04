@@ -59,6 +59,7 @@ struct ModelConfig {
     int track_global_motion_min_tracks = 3;
     int target_infer_fps = 0;
     int npu_weight = 1;
+    int schedule_phase_ms = 0;
 };
 struct DetectionConfig {
     int report_interval_sec = 1;

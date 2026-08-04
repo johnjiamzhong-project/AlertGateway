@@ -115,6 +115,18 @@ float elapsed_ms(std::chrono::steady_clock::time_point first,
     return std::chrono::duration<float, std::milli>(second - first).count();
 }
 
+bool is_decoded_layout(const std::string& layout) {
+    return layout == "decoded" || layout == "yolo11_decoded";
+}
+
+bool is_yolo11_decoded_layout(const std::string& layout) {
+    return layout == "yolo11_decoded";
+}
+
+bool uses_letterbox(const std::string& layout) {
+    return layout == "rockchip_dfl" || layout == "yolo11_decoded";
+}
+
 }  // namespace
 
 struct RknnNpuExecutor::Impl {
@@ -124,6 +136,12 @@ struct RknnNpuExecutor::Impl {
         yolo.iou_threshold = model.iou_threshold;
         yolo.target_classes = model.target_classes;
         yolo.model_input_size = 640;
+        if (is_yolo11_decoded_layout(model.output_layout)) {
+            yolo.class_names = {
+                "cell phone", "cup", "keyboard", "mouse", "laptop", "book"
+            };
+            yolo.use_letterbox = true;
+        }
     }
 
     std::string path;
@@ -158,7 +176,7 @@ bool RknnNpuExecutor::start(std::string* error) {
         stop();
         return false;
     };
-    if (impl_->output_layout == "decoded") {
+    if (is_decoded_layout(impl_->output_layout)) {
         impl_->decoded_postprocess = std::make_unique<YoloPostprocess>(impl_->yolo);
     } else if (impl_->output_layout == "rockchip_dfl") {
         impl_->dfl_postprocess = std::make_unique<RockchipYoloPostprocess>(impl_->yolo);
@@ -197,13 +215,16 @@ bool RknnNpuExecutor::start(std::string* error) {
         attribute.index = index;
         ret = rknn_query(impl_->context, RKNN_QUERY_OUTPUT_ATTR, &attribute, sizeof(attribute));
         if (ret != RKNN_SUCC) return fail("RKNN_QUERY_OUTPUT_ATTR failed: " + std::to_string(index));
-        if (impl_->output_layout == "decoded") {
+        if (is_decoded_layout(impl_->output_layout)) {
+            const int class_count = is_yolo11_decoded_layout(impl_->output_layout) ? 6 : 80;
             if (attribute.n_elems == 4 * 8400) impl_->box_output_index = index;
-            if (attribute.n_elems == 80 * 8400) impl_->class_output_index = index;
+            if (attribute.n_elems == class_count * 8400) impl_->class_output_index = index;
         }
     }
-    if (impl_->output_layout == "decoded" && (impl_->output_count != 2 || impl_->box_output_index < 0 || impl_->class_output_index < 0)) {
-        return fail("decoded model output contract mismatch");
+    if (is_decoded_layout(impl_->output_layout) &&
+        (impl_->output_count != 2 || impl_->box_output_index < 0 ||
+         impl_->class_output_index < 0)) {
+        return fail(impl_->output_layout + " model output contract mismatch");
     }
     if (impl_->output_layout == "rockchip_dfl") {
         std::string validation_error;
@@ -255,7 +276,7 @@ NpuInferenceResult RknnNpuExecutor::execute(const NpuChannelConfig& channel, con
 
     const auto started_at = std::chrono::steady_clock::now();
     uint8_t* input = static_cast<uint8_t*>(impl_->input_memory->virt_addr);
-    const bool letterbox = impl_->output_layout == "rockchip_dfl";
+    const bool letterbox = uses_letterbox(impl_->output_layout);
     if (!rga_to_rgb(frame, letterbox, input, impl_->model_width, impl_->model_height)) {
         yuv_to_rgb(frame, &impl_->cpu_rgb);
         resize_rgb(impl_->cpu_rgb, frame.width, frame.height, input,
@@ -272,11 +293,11 @@ NpuInferenceResult RknnNpuExecutor::execute(const NpuChannelConfig& channel, con
     std::vector<rknn_output> outputs(static_cast<size_t>(impl_->output_count));
     for (int index = 0; index < impl_->output_count; ++index) {
         outputs[index].index = index;
-        outputs[index].want_float = impl_->output_layout == "decoded";
+        outputs[index].want_float = is_decoded_layout(impl_->output_layout);
         outputs[index].is_prealloc = 0;
     }
     if (rknn_outputs_get(impl_->context, impl_->output_count, outputs.data(), nullptr) != RKNN_SUCC) return result;
-    if (impl_->output_layout == "decoded") {
+    if (is_decoded_layout(impl_->output_layout)) {
         result.detections = impl_->decoded_postprocess->process(
             static_cast<const float*>(outputs[impl_->box_output_index].buf),
             static_cast<const float*>(outputs[impl_->class_output_index].buf), 8400,

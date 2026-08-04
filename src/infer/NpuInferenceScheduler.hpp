@@ -27,6 +27,9 @@ struct NpuChannelConfig {
     std::string channel_id;
     int target_infer_fps = 0;
     int weight = 1;
+    // Fixed phase within the channel's inference period.  A four-channel
+    // 4 FPS setup can use 0/62/125/187 ms to spread dispatches over time.
+    int schedule_phase_ms = 0;
 };
 
 // P1 的 executor 返回值；P2 会补充检测结果及预处理/RKNN/后处理分段耗时。
@@ -126,6 +129,8 @@ private:
     std::vector<float> queue_wait_samples_;
     std::vector<float> e2e_samples_;
     float busy_ms_ = 0.0f;
+    std::chrono::steady_clock::time_point schedule_origin_{};
+    std::chrono::steady_clock::time_point next_global_eligible_at_{};
 };
 
 using NpuInferenceSchedulerPtr = std::shared_ptr<NpuInferenceScheduler>;

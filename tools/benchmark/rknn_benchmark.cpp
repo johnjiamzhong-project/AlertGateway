@@ -64,7 +64,7 @@ void usage(const char* argv0) {
         << "  --input-mode MODE        standard or zero-copy (default: standard)\n"
         << "  --output-mode MODE       raw or float (default: raw)\n"
         << "  --prealloc-outputs       Reuse caller-owned raw output buffers\n"
-        << "  --postprocess MODE       none, current, or rockchip (default: none)\n"
+        << "  --postprocess MODE       none, current, yolo11, or rockchip (default: none)\n"
         << "  --conf-threshold FLOAT   Detection threshold (default: 0.25)\n"
         << "  --iou-threshold FLOAT    NMS IoU threshold (default: 0.45)\n"
         << "  --postprocess-stages     Measure and print four stages of Rockchip postprocess\n"
@@ -156,9 +156,10 @@ Options parse_args(int argc, char** argv) {
         else if (arg == "--postprocess") {
             opts.postprocess = require_value("--postprocess");
             if (opts.postprocess != "none" && opts.postprocess != "current" &&
+                opts.postprocess != "yolo11" &&
                 opts.postprocess != "rockchip")
                 throw std::runtime_error(
-                    "--postprocess must be none, current, or rockchip");
+                    "--postprocess must be none, current, yolo11, or rockchip");
         }
         else if (arg == "--conf-threshold")
             opts.conf_threshold =
@@ -506,10 +507,10 @@ int main(int argc, char** argv) {
                        "RKNN_QUERY_OUTPUT_ATTR");
         }
 
-        if (opts.postprocess == "current") {
+        if (opts.postprocess == "current" || opts.postprocess == "yolo11") {
             if (io_num.n_output != 2 || opts.output_mode != "float")
                 throw std::runtime_error(
-                    "current postprocess requires 2 outputs and --output-mode float");
+                    "current/yolo11 postprocess requires 2 outputs and --output-mode float");
         } else if (opts.postprocess == "rockchip") {
             if (io_num.n_output != 9 || opts.output_mode != "raw")
                 throw std::runtime_error(
@@ -599,6 +600,12 @@ int main(int argc, char** argv) {
         yolo_config.conf_threshold = opts.conf_threshold;
         yolo_config.iou_threshold = opts.iou_threshold;
         yolo_config.model_input_size = static_cast<int>(input_attr.dims[1]);
+        if (opts.postprocess == "yolo11") {
+            yolo_config.class_names = {
+                "cell phone", "cup", "keyboard", "mouse", "laptop", "book"
+            };
+            yolo_config.use_letterbox = true;
+        }
         YoloPostprocess current_postprocess(yolo_config);
         RockchipYoloPostprocess rockchip_postprocess(yolo_config);
         if (opts.postprocess == "rockchip") {
@@ -652,7 +659,7 @@ int main(int argc, char** argv) {
                     perf_detail_report.assign(detail.perf_data, detail.data_len);
             }
 
-            if (opts.postprocess == "current") {
+            if (opts.postprocess == "current" || opts.postprocess == "yolo11") {
                 last_detections = current_postprocess.process(
                     static_cast<const float*>(outputs[0].buf),
                     static_cast<const float*>(outputs[1].buf),

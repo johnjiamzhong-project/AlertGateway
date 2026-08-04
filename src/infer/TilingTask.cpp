@@ -2,6 +2,24 @@
 #include <algorithm>
 #include <cmath>
 namespace {
+class MppReadGuard {
+public:
+    explicit MppReadGuard(const Frame& frame) : frame_(frame) {
+        if (frame_.dma_buffer && frame_.dma_buffer->buffer) {
+            mpp_buffer_sync_ro_begin(frame_.dma_buffer->buffer);
+            synced_ = true;
+        }
+    }
+
+    ~MppReadGuard() {
+        if (synced_) mpp_buffer_sync_ro_end(frame_.dma_buffer->buffer);
+    }
+
+private:
+    const Frame& frame_;
+    bool synced_ = false;
+};
+
 float iou(const Detection&a,const Detection&b) {
     float x1=std::max(a.x1,b.x1),y1=std::max(a.y1,b.y1);
     float x2=std::min(a.x2,b.x2),y2=std::min(a.y2,b.y2);
@@ -38,15 +56,37 @@ std::vector<TileRect> TilingTask::make_tiles(int fw,int fh,const RoiRect& roi) c
     return out;
 }
 Frame TilingTask::crop(const Frame& f,const TileRect& t) const {
-    Frame out; out.width=t.width; out.height=t.height; out.pixel_format=f.pixel_format;
-    out.timestamp_ms=f.timestamp_ms; out.raw_data.resize((size_t)t.width*t.height*(f.pixel_format==PixelFormat::NV12?3:4)/2);
+    Frame out;
+    out.width = t.width;
+    out.height = t.height;
+    out.pixel_format = f.pixel_format;
+    out.frame_id = f.frame_id;
+    out.pts_ms = f.pts_ms;
+    out.timestamp_ms = f.timestamp_ms;
+    out.raw_data.resize(static_cast<size_t>(t.width) * t.height *
+                        (f.pixel_format == PixelFormat::NV12 ? 3 : 4) / 2);
+    const uint8_t* source = f.data();
+    if (!source) return out;
+    MppReadGuard read_guard(f);
+    const int source_stride = f.dma_stride > 0
+        ? f.dma_stride
+        : (f.pixel_format == PixelFormat::NV12 ? f.width : f.width * 2);
     if(f.pixel_format==PixelFormat::NV12) {
-        for(int y=0;y<t.height;++y) std::copy_n(f.raw_data.data()+(size_t)(t.y+y)*f.width+t.x,t.width,out.raw_data.data()+(size_t)y*t.width);
-        const uint8_t* suv=f.raw_data.data()+(size_t)f.width*f.height;
+        for(int y=0;y<t.height;++y) {
+            std::copy_n(source + static_cast<size_t>(t.y + y) * source_stride + t.x,
+                        t.width, out.raw_data.data() + static_cast<size_t>(y) * t.width);
+        }
+        const uint8_t* suv = source + static_cast<size_t>(source_stride) * f.height;
         uint8_t* duv=out.raw_data.data()+(size_t)t.width*t.height;
-        for(int y=0;y<t.height/2;++y) std::copy_n(suv+(size_t)(t.y/2+y)*f.width+t.x,t.width,duv+(size_t)y*t.width);
+        for(int y=0;y<t.height/2;++y) {
+            std::copy_n(suv + static_cast<size_t>(t.y / 2 + y) * source_stride + t.x,
+                        t.width, duv + static_cast<size_t>(y) * t.width);
+        }
     } else {
-        for(int y=0;y<t.height;++y) std::copy_n(f.raw_data.data()+(size_t)(t.y+y)*f.width*2+t.x*2,t.width*2,out.raw_data.data()+(size_t)y*t.width*2);
+        for(int y=0;y<t.height;++y) {
+            std::copy_n(source + static_cast<size_t>(t.y + y) * source_stride + t.x * 2,
+                        t.width * 2, out.raw_data.data() + static_cast<size_t>(y) * t.width * 2);
+        }
     }
     return out;
 }

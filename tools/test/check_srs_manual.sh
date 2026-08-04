@@ -7,6 +7,12 @@ SRS_API="${1:?usage: check_srs_manual.sh SRS_API SRS_HOST RTMP_PORT API_OUTPUT}"
 SRS_HOST="${2:?usage: check_srs_manual.sh SRS_API SRS_HOST RTMP_PORT API_OUTPUT}"
 SRS_RTMP_PORT="${3:?usage: check_srs_manual.sh SRS_API SRS_HOST RTMP_PORT API_OUTPUT}"
 API_OUTPUT="${4:?usage: check_srs_manual.sh SRS_API SRS_HOST RTMP_PORT API_OUTPUT}"
+SRS_CURL_NOPROXY="${SRS_CURL_NOPROXY:-}"
+
+SRS_CURL_ARGS=()
+if [[ -n "$SRS_CURL_NOPROXY" ]]; then
+  SRS_CURL_ARGS+=(--noproxy "$SRS_CURL_NOPROXY")
+fi
 
 for SRS_PREFLIGHT_COMMAND in curl python3 timeout; do
   command -v "$SRS_PREFLIGHT_COMMAND" >/dev/null || {
@@ -19,7 +25,7 @@ SRS_PREFLIGHT_TMP="$(mktemp "${TMPDIR:-/tmp}/alertgateway_srs_api.XXXXXX")"
 trap 'rm -f "$SRS_PREFLIGHT_TMP"' EXIT
 
 api_ready() {
-  curl --connect-timeout 3 --max-time 5 --fail --silent --show-error \
+  curl "${SRS_CURL_ARGS[@]}" --connect-timeout 3 --max-time 5 --fail --silent --show-error \
     "$SRS_API" >"$SRS_PREFLIGHT_TMP" 2>/dev/null || return 1
   python3 - "$SRS_PREFLIGHT_TMP" <<'PY'
 import json

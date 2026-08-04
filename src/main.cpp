@@ -197,11 +197,14 @@ void validate_npu_scheduler_config(const NpuSchedulerConfig& scheduler,
         const int input_height = model.value("input_height", 640);
         const int target_fps = model.value("target_infer_fps", 0);
         const int weight = model.value("npu_weight", 1);
+        const int phase_ms = model.value("schedule_phase_ms", 0);
 
-        if (path.empty() || target_fps <= 0 || weight < 1) {
+        if (path.empty() || target_fps <= 0 || weight < 1 || phase_ms < 0 ||
+            static_cast<int64_t>(phase_ms) * target_fps >= 1000) {
             throw std::runtime_error(
                 "Config error: channel " + channel.id +
-                " requires model.path, target_infer_fps > 0 and npu_weight >= 1 when scheduler is enabled");
+                " requires model.path, target_infer_fps > 0, valid schedule_phase_ms and npu_weight >= 1 "
+                "when scheduler is enabled");
         }
         if (image_processing_enabled(channel.config)) {
             throw std::runtime_error(

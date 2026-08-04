@@ -137,6 +137,38 @@ void verify_rate_limit_and_stale_drop() {
     assert(elapsed >= 120);
 }
 
+void verify_global_pacing_and_channel_phases() {
+    NpuInferenceScheduler scheduler({false, "global_serial", "0_1_2", 16, 1000, 10});
+    std::mutex mutex;
+    std::vector<std::string> executed;
+    std::vector<Clock::time_point> dispatched_at;
+    scheduler.set_executor([&](const NpuChannelConfig& channel, const Frame&) {
+        std::lock_guard<std::mutex> lock(mutex);
+        executed.push_back(channel.channel_id);
+        dispatched_at.push_back(Clock::now());
+        return NpuInferenceResult{};
+    });
+    scheduler.register_channel({"1", 4, 1, 0});
+    scheduler.register_channel({"2", 4, 1, 62});
+    scheduler.register_channel({"3", 4, 1, 125});
+    scheduler.register_channel({"4", 4, 1, 187});
+    scheduler.start();
+    for (const char* id : {"1", "2", "3", "4"}) assert(scheduler.submit(id, frame(1)));
+    assert(wait_for([&] {
+        std::lock_guard<std::mutex> lock(mutex);
+        return executed.size() == 4;
+    }, 1500));
+    scheduler.stop();
+
+    std::lock_guard<std::mutex> lock(mutex);
+    assert((executed == std::vector<std::string>{"1", "2", "3", "4"}));
+    for (size_t index = 1; index < dispatched_at.size(); ++index) {
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+            dispatched_at[index] - dispatched_at[index - 1]).count();
+        assert(elapsed >= 40);
+    }
+}
+
 void verify_stop_discards_pending_without_callback() {
     NpuInferenceScheduler scheduler({false, "global_serial", "0_1_2", 1000, 1000, 10});
     std::mutex mutex;
@@ -199,6 +231,7 @@ int main() {
     verify_latest_frame_mailbox();
     verify_round_robin();
     verify_rate_limit_and_stale_drop();
+    verify_global_pacing_and_channel_phases();
     verify_stop_discards_pending_without_callback();
     verify_unregister_waits_for_callback();
     std::cout << "npu_scheduler_smoke: OK\n";

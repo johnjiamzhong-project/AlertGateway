@@ -13,16 +13,30 @@ YoloPostprocess::YoloPostprocess(const YoloConfig& cfg) : cfg_(cfg) {
 // 核心解码函数，InferThread::run() 每次 rknn_run 拿到原始输出后调用一次。
 // box/cls 是 InferThread 里 zero-copy 取出的两路独立量化输出，row-major float32：
 //   box[0..3][a]  : 第a个anchor的 cx, cy, w, h，单位是 model_input_size(640) 像素空间
-//   cls[0..79][a] : 第a个anchor对80个COCO类别各自的概率（导出ONNX图里已经过Sigmoid）
+//   cls[c][a]     : 第a个anchor对每个类别各自的概率（导出ONNX图里已经过Sigmoid）
 // 处理流程：遍历每个anchor → 取最高分类别 → 按conf_threshold过滤 → 按target_classes过滤
 //          → 把box坐标从640空间换算回原始帧(orig_w×orig_h)像素坐标 → 最后统一做NMS去重叠框。
 std::vector<Detection> YoloPostprocess::process(const float* box, const float* cls, int n_anchors,
                                                   int orig_w, int orig_h) const {
-    constexpr int NUM_CLASSES = 80;
-    // sx/sy: 640模型输入空间 → 原始帧分辨率的换算比例（模型输入是整图拉伸缩放，不是letterbox，
-    // 所以x/y两个方向的缩放比例可以不同，要分开算）
+    const int num_classes = cfg_.class_names.empty()
+        ? 80 : static_cast<int>(cfg_.class_names.size());
+
+    // The input path uses the same geometry as InferThread's RGA/CPU
+    // letterbox helper. For a stretched legacy decoded model, retain the
+    // original independent x/y scale behavior.
     float sx = static_cast<float>(orig_w) / cfg_.model_input_size;
     float sy = static_cast<float>(orig_h) / cfg_.model_input_size;
+    float pad_x = 0.0f;
+    float pad_y = 0.0f;
+    if (cfg_.use_letterbox) {
+        const float scale = std::min(static_cast<float>(cfg_.model_input_size) / orig_w,
+                                     static_cast<float>(cfg_.model_input_size) / orig_h);
+        const int resized_w = std::max(2, static_cast<int>(std::round(orig_w * scale)) & ~1);
+        const int resized_h = std::max(2, static_cast<int>(std::round(orig_h * scale)) & ~1);
+        sx = sy = scale;
+        pad_x = static_cast<float>((cfg_.model_input_size - resized_w) / 2);
+        pad_y = static_cast<float>((cfg_.model_input_size - resized_h) / 2);
+    }
 
     std::vector<Detection> candidates;
     candidates.reserve(64);  // 经验值，预留空间减少前几次push_back的重新分配
@@ -31,14 +45,15 @@ std::vector<Detection> YoloPostprocess::process(const float* box, const float* c
         // cls 在导出的ONNX图里已经过 Sigmoid，这里直接是 [0,1] 概率，不能再套一次sigmoid
         float best_score = -1.0f;
         int   best_class = -1;
-        for (int c = 0; c < NUM_CLASSES; c++) {
+        for (int c = 0; c < num_classes; c++) {
             float score = cls[c * n_anchors + a];
             if (score > best_score) { best_score = score; best_class = c; }
         }
 
         if (best_score < cfg_.conf_threshold) continue;
 
-        const char* label = COCO_LABELS[best_class];
+        const std::string& label = cfg_.class_names.empty()
+            ? std::string(COCO_LABELS[best_class]) : cfg_.class_names[best_class];
         if (!target_set_.empty() && target_set_.find(label) == target_set_.end()) continue;
 
         // box存的是中心点(cx,cy)+宽高(w,h)，下面转成左上/右下角坐标(x1,y1,x2,y2)，
@@ -49,10 +64,10 @@ std::vector<Detection> YoloPostprocess::process(const float* box, const float* c
         float h  = box[3 * n_anchors + a];
 
         Detection det;
-        det.x1       = (cx - w * 0.5f) * sx;
-        det.y1       = (cy - h * 0.5f) * sy;
-        det.x2       = (cx + w * 0.5f) * sx;
-        det.y2       = (cy + h * 0.5f) * sy;
+        det.x1       = (cx - w * 0.5f - pad_x) / sx;
+        det.y1       = (cy - h * 0.5f - pad_y) / sy;
+        det.x2       = (cx + w * 0.5f - pad_x) / sx;
+        det.y2       = (cy + h * 0.5f - pad_y) / sy;
         det.class_id = best_class;
         det.label    = label;
         det.score    = best_score;

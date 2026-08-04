@@ -58,8 +58,9 @@ TrackerConfig tracker_config_from(const ModelConfig& model) {
 }
 
 void validate_model_config(const ModelConfig& model) {
-    if (model.target_infer_fps < 0 || model.npu_weight < 1) {
-        throw std::runtime_error("Config error: model.target_infer_fps must be >= 0 and model.npu_weight >= 1");
+    if (model.target_infer_fps < 0 || model.npu_weight < 1 || model.schedule_phase_ms < 0) {
+        throw std::runtime_error(
+            "Config error: model.target_infer_fps must be >= 0, npu_weight >= 1 and schedule_phase_ms >= 0");
     }
     if (model.track_display_mode < 0 || model.track_display_mode > 1) {
         throw std::runtime_error("Config error: model.track_display_mode must be 0 (raw) or 1 (adaptive)");
@@ -209,6 +210,7 @@ void ChannelPipeline::build() {
     model_cfg.track_global_motion_min_tracks = model.value("track_global_motion_min_tracks", 3);
     model_cfg.target_infer_fps = model.value("target_infer_fps", 0);
     model_cfg.npu_weight = model.value("npu_weight", 1);
+    model_cfg.schedule_phase_ms = model.value("schedule_phase_ms", 0);
     validate_model_config(model_cfg);
 
     DetectionConfig detection_cfg{};

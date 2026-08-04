@@ -132,6 +132,7 @@ if(BUILD_INFER_CAMERA_SMOKE)
     )
     target_link_libraries(infer_camera_smoke PRIVATE
         ${RKNN_STUB}
+        ${MPP_LIB}
         ${RGA_LIB}
         pthread
     )
@@ -145,6 +146,7 @@ if(BUILD_IMAGE_PROCESSING_SMOKE)
         src/infer/TilingTask.cpp
         src/infer/ThumbnailTask.cpp)
     target_include_directories(image_processing_smoke PRIVATE ${CMAKE_SOURCE_DIR}/src)
+    target_link_libraries(image_processing_smoke PRIVATE ${MPP_LIB})
 endif()
 
 option(BUILD_NPU_SCHEDULER_SMOKE "Build the host-safe NPU scheduler algorithm smoke test" OFF)
