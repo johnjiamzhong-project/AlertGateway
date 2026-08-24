@@ -1,6 +1,6 @@
 # YOLO11 4K 单路性能优化计划
 
-更新时间：2026-08-04
+更新时间：2026-08-06
 分支：`experiment/yolo-v11`
 当前候选：YOLO11n，六类，640×640，INT8 RKNN
 
@@ -66,6 +66,43 @@ YOLO11s 已完成 4K 单路完整链路验证：
 现有 YOLOv8 基线的 26.7/38.7 ms；精度门槛通过，暂不需要为保持 YOLO11s 规模而继续承担其
 Attention 图的延迟。
 
+### 阶段 1 后续：视频域 hard examples 微调
+
+状态：已完成主机精度、INT8 转换、板端 300-run benchmark 和 60 秒单路回归。
+
+用户观看反馈表明，冻结照片集虽然足够训练出较高的 final-test 指标，但不能覆盖实际视频的
+视角、尺度和背景。为验证“补图”是否有效，保留原照片 train/val，并加入两段彼此独立的人工
+复核视频标注：`supplement_annotation` 83 张进入 train，`annotation` 67 张进入 val；冻结
+final test 166 张仅做 hash 校验，未复制、未参与训练。准备和训练脚本为：
+
+- `tools/dataset/prepare_yolo11_hard_examples.py`
+- `tools/dataset/train_yolo11_hard_examples.py`
+
+硬例候选训练产物为
+`/tmp/alertgateway_yolo11_4k/runs/yolo11n_hard_mix_20e_20260806/weights/best.pt`。
+在同一 `conf=0.25`、IoU=0.50 的标签配对评估下：
+
+| 数据集 | 原 YOLO11n Recall | hard-mix Recall | hard-mix Precision |
+|---|---:|---:|---:|
+| 131410 视频硬例验证 | 53.6% | 66.1% | 94.0% |
+| 原照片 val | 75.7% | 83.5% | 86.9% |
+| 独立 131553 诊断集 | 42.2% | 50.8% | 80.4% |
+| 独立键盘挑战集 | 38.5% | 69.2% | 69.2% |
+
+`131410` 上手机仍为 0% 召回、键盘为 4.2%，所以旧图片足以带来第一轮有效改善，但不能
+宣称已经覆盖全部实际视角；后续仍需针对该视角补采手机/键盘等 hard examples。候选在冻结
+final test 上一次有效 CPU 评估为 Precision 89.2%、Recall 81.8%、mAP50 90.3%、
+mAP50-95 56.7%，高于原 YOLO11n 的 77.5%/77.3%/86.05%/54.35%，因此允许进入导出门禁。
+
+候选已用官方 Ultralytics 导出 ONNX，再按 `yolo11_decoded` 转为 INT8 RKNN；转换日志确认
+无 float/fp16 fallback。RKNN 产物为
+`/tmp/alertgateway_yolo11_4k/yolo11n_hard_mix_20260806_int8.rknn`，约 4.6 MB。板端使用
+`core=012`、SRAM、50 次 warmup、300 次测量，结果为：NPU mean/median `20.085/20.251 ms`，
+outputs_get `0.249/0.270 ms`，YOLO11 后处理 `0.250/0.276 ms`，run+get+post
+`20.584/20.802 ms`。随后使用同一 hard-mix RKNN 完成 60 秒 4K 单路 SRS 回归，结果流约
+30 FPS、17.8–18.2 Mbps，`enc_drop=0`、`put_fail=0`、`out_drop=0`、`write_fail=0`，
+没有切换生产模型或配置。
+
 ### 阶段 2：YOLO11s 原始 DFL 输出优化
 
 状态：待需要时执行。
@@ -108,6 +145,7 @@ Attention 图的延迟。
 
 ## 五、下一步
 
-阶段 1 已完成，当前建议先保留 YOLO11n 候选做受控的后续观看/稳定性确认；不进入双路或多路，
-也不替换生产模型。若后续必须恢复 YOLO11s 的规模或其特定类别效果，再执行阶段 2 的
-`yolo11_raw` DFL 输出优化，并重新走同一套精度、benchmark 和 SRS 门禁。
+阶段 1 及其第一轮视频域 hard-example 微调已完成主机和板端门禁，当前建议先做 hard-mix 结果流
+的人工观看验收，并继续采集 `131410` 类似视角的手机/键盘 hard examples，避免把一次 final-test
+提升误解为所有真实视频场景都已解决。不进入双路或多路。若后续必须恢复 YOLO11s 的规模或其特定类别效果，
+再执行阶段 2 的 `yolo11_raw` DFL 输出优化，并重新走同一套精度、benchmark 和 SRS 门禁。

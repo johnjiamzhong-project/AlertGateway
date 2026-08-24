@@ -19,7 +19,7 @@ struct EncodeConfig {
     bool draw_detection_labels = true;
     int detection_alignment_delay_frames = 2; // 仅延后编码，帧率保持不变
     // 仅诊断：在真正绘制前检查显示快照中的框是否相交，不改变任何检测/跟踪结果。
-    bool render_overlap_audit = true;
+    bool render_overlap_audit = false;
     float render_overlap_min_intersection_area_px = 1.0f;
 };
 

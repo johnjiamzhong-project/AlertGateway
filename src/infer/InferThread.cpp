@@ -546,11 +546,21 @@ void InferThread::run() {
     Thumbnail pending_thumbnail;
     bool has_thumbnail = false;
     std::vector<RoiEvent> pending_events;
+    uint64_t completed_frames = 0;
+    uint64_t inference_frames = 0;
+    uint64_t loop_us = 0;
+    uint64_t inference_us = 0;
+    uint64_t pop_wait_us = 0;
+    auto infer_stats_t = std::chrono::steady_clock::now();
 
 
     while (running_) {
+        const auto loop_started = std::chrono::steady_clock::now();
         Frame frame;
         if (!in_queue_.pop(frame, 200)) continue;
+        pop_wait_us += static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::microseconds>(
+                std::chrono::steady_clock::now() - loop_started).count());
 
         // 丢弃队列中积压的旧帧，始终对最新帧推理
         {
@@ -558,6 +568,7 @@ void InferThread::run() {
             while (in_queue_.pop(fresher, 0)) frame = std::move(fresher);
         }
 
+        const auto inference_started = std::chrono::steady_clock::now();
         if (frame_idx % step == 0) {
             has_thumbnail = false;
             pending_events.clear();
@@ -718,10 +729,16 @@ void InferThread::run() {
                 auto t4 = clk::now();
 
                 auto ms = [](auto a, auto b){ return std::chrono::duration<float,std::milli>(b-a).count(); };
-                std::cout << "[Infer] channel=" << cfg_.channel_id
-                          << " cpu:" << ms(t0,t1) << " cpy:" << ms(t1,t2)
-                          << " npu:" << ms(t2,t3) << " cnv:" << ms(t3,t4)
-                          << " total:" << ms(t0,t4) << " ms objs:" << last_detections.size() << "\n" << std::flush;
+                // 生产 start.sh 会把 stdout 追加到 /tmp/ag.log；不要在每次推理都格式化、
+                // 刷写 5 个浮点耗时，否则日志 I/O 会直接挤占推理线程。每 30 个输入帧保留
+                // 一条约 1 秒粒度的诊断记录，错误路径和启动日志继续按原逻辑及时 flush。
+                if (frame_idx % 30 == 0) {
+                    std::cout << "[Infer] channel=" << cfg_.channel_id
+                              << " cpu:" << ms(t0,t1) << " cpy:" << ms(t1,t2)
+                              << " npu:" << ms(t2,t3) << " cnv:" << ms(t3,t4)
+                              << " total:" << ms(t0,t4) << " ms objs:" << last_detections.size()
+                              << "\n" << std::flush;
+                }
 
                 // Apply ROI filter to filter outliers and track dwell times
                 last_detections = roi_filter.filter(last_detections, frame.width, frame.height,
@@ -750,6 +767,12 @@ void InferThread::run() {
                           << "\n" << std::flush;
             }
         }
+        if (frame_idx % step == 0) {
+            ++inference_frames;
+            inference_us += static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::microseconds>(
+                    std::chrono::steady_clock::now() - inference_started).count());
+        }
         frame_idx++;
 
         // MQTT 上报
@@ -762,6 +785,25 @@ void InferThread::run() {
                 last_summary_key_ = key;
                 mqtt_queue_.push(summarize(last_detections, has_thumbnail ? &pending_thumbnail : nullptr, &pending_events), 100);
             }
+        }
+
+        ++completed_frames;
+        const auto loop_finished = std::chrono::steady_clock::now();
+        loop_us += static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::microseconds>(loop_finished - loop_started).count());
+        const double stats_elapsed = std::chrono::duration<double>(loop_finished - infer_stats_t).count();
+        if (stats_elapsed >= 10.0) {
+            std::cerr << "[InferStats] channel=" << cfg_.channel_id
+                      << " frame_fps=" << (completed_frames / stats_elapsed)
+                      << " infer_fps=" << (inference_frames / stats_elapsed)
+                      << " avg_loop_ms=" << (completed_frames == 0 ? 0.0 : loop_us / 1000.0 / completed_frames)
+                      << " avg_infer_ms=" << (inference_frames == 0 ? 0.0 : inference_us / 1000.0 / inference_frames)
+                      << " avg_pop_wait_ms=" << (completed_frames == 0 ? 0.0 : pop_wait_us / 1000.0 / completed_frames)
+                      << " frame_idx=" << frame_idx
+                      << " queue=" << in_queue_.size()
+                      << "\n" << std::flush;
+            completed_frames = inference_frames = loop_us = inference_us = pop_wait_us = 0;
+            infer_stats_t = loop_finished;
         }
     }
 }

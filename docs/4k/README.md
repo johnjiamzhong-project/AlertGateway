@@ -8,6 +8,7 @@
 - [4K 准确率微调与 INT8 校准](4k_accuracy_finetune_and_int8_calibration.md): 从已有 4K 视频按 1 FPS 抽帧、标注、按视频划分数据集、WSL 微调、量化校准和板端验收的执行规范。
 - [YOLO11n 4K 单路测试报告](YOLO11n-4K单路测试报告.md): YOLO11s/YOLO11n 的冻结数据、训练过程、final test、INT8 转换、板端 benchmark 和 4K 实流结果。
 - [YOLO11 4K 性能优化计划](YOLO11性能优化计划.md): YOLO11s 变慢原因、YOLO11n 第一阶段结论和后续 `yolo11_raw`/输入尺寸优化边界。
+- `../../tools/dataset/prepare_yolo11_hard_examples.py`、`../../tools/dataset/train_yolo11_hard_examples.py`：视频域 hard-example 数据准备与隔离微调入口；脚本只处理主机数据和 checkpoint，不自动上传或替换板端模型。
 - [先单路性能、再多路并发的学习计划](4K单路性能与多路并发学习计划.md): 当前学习阶段的详细执行计划：180 秒单路基线、日志判读、单变量验收门槛与两路 PoC 边界。
 - [单路、双路与多路兼容开发计划](单路双路多路兼容开发计划.md): 将单路流水线抽象为可复用的路级 pipeline，兼容旧配置并逐步支持双路和多路。
 - [四路 4K H.264 硬解能力测试计划](四路4K硬解能力测试计划.md): 隔离 `h264_rkmpp` 的单路基线与四路 4K@30 并发验收，排除 NPU、缩放、叠框和编码干扰。
@@ -16,7 +17,6 @@
 - `../../config/config_multi_4ch_scheduler_4k_target5_candidate.json`: 四路 4K 容量诊断档位，每路目标 5 FPS；不改变 4K 输入/输出。
 - `../../config/config_multi_4ch_scheduler_4k_target4_candidate.json`: 四路 4K 稳定容量档位，每路目标 4 FPS、全局 16 FPS；通道相位为 0/62/125/187 ms，但不作为最终视觉配置。
 - [4K 完整推理流水线阶段总结](4K完整推理流水线阶段总结.md): 可对外发布的阶段性总结、实测数据、瓶颈分析和后续计划。
-- [博客园：从 4K 硬解成功到四路 4K 完整推理困局](博客园-从4K硬解成功到四路4K完整推理困局.md): 以时间线和对照实验说明纯硬解通过与完整四路推理未达标并不矛盾。
 - [4K 架构图](../architecture/alertgateway_architecture.svg): 输入源、SRS、RK3588 推理、MPP 编码和输出流程.
 
 ## 推流、帧率与码率验证

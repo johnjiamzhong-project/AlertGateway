@@ -15,7 +15,7 @@
     "output_layout": "yolo11_decoded",
     "conf_threshold": 0.25,
     "iou_threshold": 0.45,
-    "infer_every_n_frames": 4,
+    "infer_every_n_frames": 1,
     "track_confirm_hits": 2,
     "track_ttl_ms": 300,
     "track_match_iou": 0.20,
@@ -40,6 +40,7 @@
     "report_interval_sec": 1
   },
   "stream": {
+    "render_overlap_audit": false,
     "rtmp_url": "rtmp://192.168.0.168/live/alertgateway",
     "bitrate_kbps": 18000,
     "draw_detection_labels": true,

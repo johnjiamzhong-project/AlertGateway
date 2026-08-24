@@ -272,7 +272,7 @@ void ChannelPipeline::build() {
     encode_cfg.bitrate_kbps = stream.value("bitrate_kbps", 2000);
     encode_cfg.draw_detection_labels = stream.value("draw_detection_labels", true);
     encode_cfg.detection_alignment_delay_frames = stream.value("detection_alignment_delay_frames", 2);
-    encode_cfg.render_overlap_audit = stream.value("render_overlap_audit", true);
+    encode_cfg.render_overlap_audit = stream.value("render_overlap_audit", false);
     encode_cfg.render_overlap_min_intersection_area_px =
         stream.value("render_overlap_min_intersection_area_px", 1.0f);
     if (encode_cfg.render_overlap_min_intersection_area_px < 0.0f) {

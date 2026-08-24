@@ -2721,3 +2721,27 @@ The first automated 12/18 Mbps report was invalid because it used the old AlertG
   否则不继续为 YOLO11s 的 Attention 图做无必要的微优化，也不进入多路实验。
 - 详细测试过程、执行口径、对比表、日志位置和清理结果已整理到
   `docs/4k/YOLO11n-4K单路测试报告.md`；优化计划入口为 `docs/4k/YOLO11性能优化计划.md`。
+
+## 2026-08-05 YOLO11n 单路复测与推理刷新率诊断
+
+- YOLO11n 候选完成 180 秒隔离 4K 单路稳定性复测：输入、编码和结果流约 30 FPS，
+  `enc_drop/put_fail/out_drop/write_fail=0`，结果约 18 Mbps；未切换生产模型或配置。
+- 观看反馈显示实际视频视角仍有手机、鼠标、键盘和 laptop 漏检/混淆。将
+  `infer_every_n_frames` 从 4 调为 1 后，稳定检测刷新约 19.2--20.4 FPS；这提高了检测更新频率，
+  但不能替代模型泛化问题的训练数据补强。
+- `InferThread` 新增 10 秒 `InferStats`，并将逐次浮点耗时日志限频，避免日志格式化和 flush
+  干扰推理线程；`render_overlap_audit` 默认改为关闭，排障时仍可在配置中显式开启。
+
+## 2026-08-06 YOLO11n 视频域 hard-example 微调
+
+- 新增 `tools/dataset/prepare_yolo11_hard_examples.py` 和
+  `tools/dataset/train_yolo11_hard_examples.py`。准备脚本校验标签配对、类别/坐标、跨 split
+  stem/hash 重复及 final test SHA-256；训练脚本只生成 checkpoint，不自动导出或覆盖 RKNN。
+- 保留照片集 408 train/82 val，加入视频 hard examples 后形成 491 train/149 val；冻结 166 张
+  final test 只做 hash 去重检查，未进入训练或调参。
+- hard-mix YOLO11n 候选 final test 为 Precision 89.2%、Recall 81.8%、mAP50 90.3%、
+  mAP50-95 56.7%，高于原 YOLO11n 基线；使用官方 Ultralytics 导出 ONNX，再由 RKNN Toolkit2
+  按 `yolo11_decoded` 做 INT8 转换，日志确认全 INT8、无 float/fp16 fallback。
+- 候选完成 RK3588 `core=012`/SRAM 300-run benchmark 和 60/180 秒单路 SRS 回归，稳定窗口约
+  30 FPS、18 Mbps、无编码或 RTMP 写失败；候选仍未替换生产模型，后续需完成人工观看并继续补充
+  手机/键盘相似视角 hard examples。
