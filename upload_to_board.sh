@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# Upload the camera deployment package. Start it manually on the board.
+# Upload the four-channel camera deployment package by default. Start it manually on the board.
 set -euo pipefail
 
 PROJECT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 BUILD_DIR="${BUILD_DIR:-$PROJECT_DIR/build-atk-arm64}"
 BOARD_USER="${BOARD_USER:-root}"
 BOARD_IP="${BOARD_IP:-10.34.39.99}"
-REMOTE_DIR="${REMOTE_DIR:-/tmp/alertgateway-1080p}"
+REMOTE_DIR="${REMOTE_DIR:-/tmp/alertgateway-multi-1080p}"
 
 # This path is embedded in a remote POSIX shell command.
 if [[ ! "$REMOTE_DIR" =~ ^/tmp/[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]]; then
-    echo '错误：REMOTE_DIR 必须是 /tmp 下的单级目录，例如 /tmp/alertgateway-1080p。' >&2
+    echo '错误：REMOTE_DIR 必须是 /tmp 下的单级目录，例如 /tmp/alertgateway-multi-1080p。' >&2
     exit 1
 fi
 
@@ -26,7 +26,7 @@ if [[ -f "$BUILD_DIR/deploy/AlertGateway" && ! "$APP" -nt "$BUILD_DIR/deploy/Ale
 elif [[ -f "$BUILD_DIR/lib/libpaho-mqtt3a.so.1" && -f "$BUILD_DIR/lib/libpaho-mqttpp3.so.1" ]]; then
     PAHO_DIR="$BUILD_DIR/lib"
 fi
-CONFIG="${CONFIG_FILE:-$PROJECT_DIR/config/config_srs_gui.json}"
+CONFIG="${CONFIG_FILE:-$PROJECT_DIR/config/config_multi_camera.json}"
 MODEL="$PROJECT_DIR/model/yolov8s_rockchip_dfl.rknn"
 LAUNCHER="$PROJECT_DIR/start-board.sh"
 LIBRARIES=(libpaho-mqtt3a.so.1 libpaho-mqttpp3.so.1)
