@@ -18,7 +18,6 @@ struct NpuSchedulerConfig {
     bool enabled = false;
     std::string mode = "global_serial";
     std::string core_mask = "0_1_2";
-    int global_target_fps = 0;
     int max_frame_age_ms = 250;
     int stats_interval_sec = 10;
     std::vector<int> core_ids{0, 1, 2};

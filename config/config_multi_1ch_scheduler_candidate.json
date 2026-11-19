@@ -3,7 +3,6 @@
     "enabled": true,
     "mode": "global_serial",
     "core_mask": "0_1_2",
-    "global_target_fps": 7,
     "max_frame_age_ms": 250,
     "stats_interval_sec": 10
   },

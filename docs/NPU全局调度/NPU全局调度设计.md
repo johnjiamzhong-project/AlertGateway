@@ -46,7 +46,7 @@ rknn_set_core_mask(ctx, RKNN_NPU_CORE_0_1_2);
 
 1. 当前已验证的低时延基线来自 all-core 运行；单核模型延迟和吞吐尚无实测，不能把它当成四路方案的前提。
 2. RKNN context、SRAM 和驱动层并发的行为不透明；当前实测已经证明多个 all-core context 会造成严重抖动。
-3. 串行化给出确定的总预算和可解释的公平性，先解决“卡死/忽快忽慢”。
+3. 串行化给出可解释的公平性，先解决“卡死/忽快忽慢”。
 
 后续若单核/双核测量显示总吞吐更高，才在相同调度接口下加入固定 core-mask worker 池；它是优化分支，不是第一版依赖。
 
@@ -61,7 +61,7 @@ global_safe_rate ≈ 37.09 × 0.80 ≈ 29 次 NPU 执行/秒
 
 因此，四路默认 `target_fps=7`。这里的 7 FPS 是**检测刷新率**，不是结果视频帧率；结果视频仍可维持输入配置的 30 FPS，并以最近有效检测结果叠框。
 
-实际目标要以首版的 120 秒四路测试为准。若 P95 NPU 运行时间、过期率或温度显示余量不足，优先下调全局预算或每路目标，而不是恢复并发 `rknn_run()`。
+实际目标要以首版的 120 秒四路测试为准。若 P95 NPU 运行时间、过期率或温度显示余量不足，优先下调各路目标，而不是恢复并发 `rknn_run()`。
 
 ## 4. 职责划分
 
@@ -142,7 +142,7 @@ worker 空闲时按以下顺序选 job：
 4. 未找到可执行帧时，休眠到“有新帧、下一通道到期或停止”三者之一；
 5. 一次执行结束后设置 `next_eligible_at = dispatch_time + 1 / target_fps`，然后从下一个通道重新开始。
 
-第一版的 `weight` 固定为 1。第二阶段可替换为 deficit round-robin：一个通道权重为 2 时，每个轮次获得两份服务额度，但仍受自身 `target_fps` 与全局总预算限制。不得用“连续优先取同一路”提高权重，否则会重新引入其它路卡顿。
+第一版的 `weight` 固定为 1。第二阶段可替换为 deficit round-robin：一个通道权重为 2 时，每个轮次获得两份服务额度，但仍受自身 `target_fps` 限制。不得用“连续优先取同一路”提高权重，否则会重新引入其它路卡顿。
 
 ### 5.4 ROI/Tiling 的配额
 
@@ -159,7 +159,6 @@ ROI/Tiling 一帧可能需要多个 NPU 调用，不能让一个通道长时间�
   "enabled": true,
   "mode": "global_serial",
   "core_mask": "0_1_2",
-  "global_target_fps": 29,
   "max_frame_age_ms": 250,
   "stats_interval_sec": 10
 }
@@ -177,8 +176,8 @@ ROI/Tiling 一帧可能需要多个 NPU 调用，不能让一个通道长时间�
 校验规则：
 
 - `enabled=true` 时，所有 channel 必须使用相同的 `model.path`、`output_layout`、模型输入尺寸和预处理契约；不满足则启动失败并明确报出字段差异。
-- `global_target_fps > 0`、`target_infer_fps > 0`、`npu_weight >= 1`、`max_frame_age_ms >= 0`。
-- 所有 channel `target_infer_fps` 之和不得大于 `global_target_fps`；否则启动失败，要求显式降低目标或提高已经测量验证过的全局预算。
+- `target_infer_fps > 0`、`npu_weight >= 1`、`max_frame_age_ms >= 0`。
+- 不再设置全局目标帧率门槛；各通道独立按 `target_infer_fps` 限频，实际吞吐受可用执行器和硬件能力约束。
 - 开启 scheduler 时，`infer_every_n_frames` 不再作为跨通道限流手段；保留兼容解析但启动日志提示其被 scheduler 的时间限频取代。
 
 ## 7. 生命周期与故障处理
@@ -208,7 +207,7 @@ ROI/Tiling 一帧可能需要多个 NPU 调用，不能让一个通道长时间�
 2. 将 `InferThread` 的 RKNN 生命周期和 `rknn_run()` 移入 executor；保留通道级业务回调与现有单路直连模式。
 3. 增加 JSON 解析、契约校验、统计和单元级公平性测试（可用假 executor 模拟固定耗时）。
 4. 交叉编译后，在用户手动启动的 SRS 上依次验证单路兼容、双路、四路 120 秒。
-5. 用实测总吞吐调整 `global_target_fps` 和四路 `target_infer_fps`，随后才接入 ROI/Tiling slot 化调度。
+5. 用实测总吞吐调整各路 `target_infer_fps`，随后才接入 ROI/Tiling slot 化调度。
 
 不在此阶段进行：SRS 自启动改动、RTMP 地址规则改动、MPP/编码调度重写、无实测依据的单核绑定。
 

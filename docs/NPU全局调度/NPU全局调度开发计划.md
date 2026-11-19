@@ -44,15 +44,15 @@
    int npu_weight = 1;
    ```
 
-3. 在 `main.cpp` 或单独的配置模块解析进程级 `npu_scheduler` 节点，字段为 `enabled`、`mode`、`core_mask`、`global_target_fps`、`max_frame_age_ms`、`stats_interval_sec`。
+3. 在 `main.cpp` 或单独的配置模块解析进程级 `npu_scheduler` 节点，字段为 `enabled`、`mode`、`core_mask`、`max_frame_age_ms`、`stats_interval_sec`。
 4. `ChannelPipeline` 只接收已经创建好的 Scheduler 引用/共享指针；不让每条 pipeline 自行创建 scheduler。
-5. 启动前校验：开启时必须是 `mode=global_serial`，所有 channel 的模型路径、输出布局、输入尺寸和预处理契约一致；各通道目标 FPS 之和不得超过全局预算。
+5. 启动前校验：开启时必须是 `mode=global_serial`，所有 channel 的模型路径、输出布局、输入尺寸和预处理契约一致；各通道目标 FPS 必须为正数。
 6. `npu_scheduler` 缺失或 `enabled=false` 时，保持当前 `InferThread` 独立 RKNN context 的旧单路兼容路径。
 
 ### 验证
 
 - 用 `jq empty` 校验既有配置和新增四路调度候选配置。
-- 增加一个错误配置样例或测试：不同模型路径、目标总和超预算、非法 mode 都必须在启动前失败并给出具体字段。
+- 增加一个错误配置样例或测试：不同模型路径、非正的每路目标 FPS、非法 mode 都必须在启动前失败并给出具体字段。
 - 不改动生产 `config/config.json` 的有效默认行为。
 
 ### 退出条件
@@ -136,18 +136,17 @@
      "enabled": true,
      "mode": "global_serial",
      "core_mask": "0_1_2",
-     "global_target_fps": 29,
      "max_frame_age_ms": 250,
      "stats_interval_sec": 10
    }
    ```
 
    四个 channel 均设置 `model.target_infer_fps=7`、`npu_weight=1`，并明确关闭 ROI/Tiling。
-4. 在启动日志打印生效配置、通道目标、总预算、实际调度模式和回退模式。
+4. 在启动日志打印生效配置、通道目标、实际调度模式和回退模式。
 
 ### 验证
 
-- 配置生效日志能逐项确认；四路目标和全局预算通过启动校验。
+- 配置生效日志能逐项确认；各路目标 FPS 通过启动校验。
 - 人工检查一段日志，可计算每路检测服务率和公平性，且能区分新帧替换、限频与过期淘汰。
 
 ### 退出条件
@@ -190,7 +189,7 @@
    | 时效 | 过期帧只计数不执行，P95 排队/端到端时延可解释 |
    | 收尾 | AlertGateway/测试 FFmpeg 均退出；SRS 保持用户原有运行状态 |
 
-5. 若四路实际可持续总检测率低于 29 次/秒，先按日志和温度确定稳定全局预算，再等比例下调四路目标；不得通过恢复四个 all-core context 并发来“提高”数字。
+5. 若四路实际可持续总检测率低于 29 次/秒，先按日志和温度确定可持续总吞吐，再按需求下调各路目标；不得通过恢复四个 all-core context 并发来“提高”数字。
 
 ## 8. P6：ROI/Tiling 接入前置条件（后续，不在本期编码）
 

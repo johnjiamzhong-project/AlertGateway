@@ -3,7 +3,6 @@
     "enabled": true,
     "mode": "global_pool", "core_ids": [0, 1, 2],
     "core_mask": "0_1_2",
-    "global_target_fps": 29,
     "max_frame_age_ms": 250,
     "stats_interval_sec": 10
   },

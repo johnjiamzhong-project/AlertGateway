@@ -47,7 +47,7 @@ const NpuChannelStats& stats_for(const NpuSchedulerStats& stats, const std::stri
 }
 
 void verify_latest_frame_mailbox() {
-    NpuInferenceScheduler scheduler({false, "global_serial", "0_1_2", 1000, 1000, 10});
+    NpuInferenceScheduler scheduler({false, "global_serial", "0_1_2", 1000, 10});
     std::mutex mutex;
     std::vector<uint64_t> executed;
     scheduler.set_executor([&](const NpuChannelConfig&, const Frame& input) {
@@ -80,7 +80,7 @@ void verify_latest_frame_mailbox() {
 }
 
 void verify_round_robin() {
-    NpuInferenceScheduler scheduler({false, "global_serial", "0_1_2", 1000, 1000, 10});
+    NpuInferenceScheduler scheduler({false, "global_serial", "0_1_2", 1000, 10});
     std::mutex mutex;
     std::vector<std::string> executed;
     scheduler.set_executor([&](const NpuChannelConfig& channel, const Frame&) {
@@ -102,7 +102,7 @@ void verify_round_robin() {
 }
 
 void verify_rate_limit_and_stale_drop() {
-    NpuInferenceScheduler scheduler({false, "global_serial", "0_1_2", 7, 1000, 10});
+    NpuInferenceScheduler scheduler({false, "global_serial", "0_1_2", 1000, 10});
     std::mutex mutex;
     std::vector<Clock::time_point> dispatched_at;
     scheduler.set_executor([&](const NpuChannelConfig&, const Frame&) {
@@ -138,7 +138,7 @@ void verify_rate_limit_and_stale_drop() {
 }
 
 void verify_stop_discards_pending_without_callback() {
-    NpuInferenceScheduler scheduler({false, "global_serial", "0_1_2", 1000, 1000, 10});
+    NpuInferenceScheduler scheduler({false, "global_serial", "0_1_2", 1000, 10});
     std::mutex mutex;
     int executor_calls = 0;
     int completion_calls = 0;
@@ -169,7 +169,7 @@ void verify_stop_discards_pending_without_callback() {
 }
 
 void verify_unregister_waits_for_callback() {
-    NpuInferenceScheduler scheduler({false, "global_serial", "0_1_2", 1000, 1000, 10});
+    NpuInferenceScheduler scheduler({false, "global_serial", "0_1_2", 1000, 10});
     std::mutex mutex;
     bool callback_started = false;
     scheduler.set_executor([](const NpuChannelConfig&, const Frame&) { return NpuInferenceResult{}; });

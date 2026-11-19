@@ -151,7 +151,6 @@ NpuSchedulerConfig parse_npu_scheduler_config(const json& root_config) {
     config.mode = scheduler.value("mode", std::string("global_serial"));
     config.core_ids = scheduler.value("core_ids", std::vector<int>{0, 1, 2});
     config.core_mask = scheduler.value("core_mask", std::string("0_1_2"));
-    config.global_target_fps = scheduler.value("global_target_fps", 0);
     config.max_frame_age_ms = scheduler.value("max_frame_age_ms", 250);
     config.stats_interval_sec = scheduler.value("stats_interval_sec", 10);
     return config;
@@ -170,16 +169,15 @@ void validate_npu_scheduler_config(const NpuSchedulerConfig& scheduler,
     if (scheduler.core_mask != "0_1_2") {
         throw std::runtime_error("Config error: npu_scheduler.core_mask must be 0_1_2");
     }
-    if (scheduler.global_target_fps <= 0 || scheduler.max_frame_age_ms < 0 ||
+    if (scheduler.max_frame_age_ms < 0 ||
         scheduler.stats_interval_sec <= 0) {
-        throw std::runtime_error("Config error: invalid npu_scheduler budget, frame age or stats interval");
+        throw std::runtime_error("Config error: invalid npu_scheduler frame age or stats interval");
     }
 
     std::string model_path;
     std::string output_layout;
     int model_input_width = 640;
     int model_input_height = 640;
-    int requested_fps = 0;
     for (const auto& channel : channels) {
         const json model = channel.config.value("model", json::object());
         const std::string path = model.value("path", std::string{});
@@ -204,11 +202,6 @@ void validate_npu_scheduler_config(const NpuSchedulerConfig& scheduler,
             throw std::runtime_error(
                 "Config error: all scheduler channels must use the same model path, output layout and input contract");
         }
-        requested_fps += target_fps;
-    }
-    if (requested_fps > scheduler.global_target_fps) {
-        throw std::runtime_error(
-            "Config error: sum of model.target_infer_fps exceeds npu_scheduler.global_target_fps");
     }
 }
 
@@ -276,7 +269,7 @@ int main(int argc, char* argv[]) {
             std::cout << "[NpuScheduler] mode=" << scheduler_config.mode
                       << " workers=" << masks.size()
                       << " cores=" << (scheduler_config.mode == "global_pool" ? "[0],[1],[2]" : "[0,1,2]")
-                      << " global_target_fps=" << scheduler_config.global_target_fps << "\n";
+                      << "\n";
         }
 
         std::vector<std::unique_ptr<ChannelPipeline>> pipelines;
