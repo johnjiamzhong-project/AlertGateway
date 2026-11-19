@@ -59,6 +59,15 @@ bool EncodeThread::init_mpp() {
         std::cerr << "mpp_create failed: " << ret << "\n";
         return false;
     }
+    // 在初始化前显式选择阻塞输入：当前 SDK 的 put_frame 等待输入任务归还。
+    MppPollType input_timeout = MPP_POLL_BLOCK;
+    ret = mpi_->control(ctx_, MPP_SET_INPUT_TIMEOUT, &input_timeout);
+    if (ret != MPP_OK) {
+        std::cerr << "MPP_SET_INPUT_TIMEOUT failed: " << ret << "\n";
+        deinit_mpp();
+        return false;
+    }
+
     ret = mpp_init(ctx_, MPP_CTX_ENC, MPP_VIDEO_CodingAVC);
     if (ret != MPP_OK) {
         std::cerr << "mpp_init encoder failed: " << ret << "\n";
@@ -499,7 +508,7 @@ void EncodeThread::run() {
         Frame frame;
         if (!in_queue_.pop(frame, 200)) continue;
         alignment_frames.push_back(std::move(frame));
-        if (alignment_frames.size() <= static_cast<size_t>(std::max(0, cfg_.detection_alignment_delay_frames))) continue;
+        // if (alignment_frames.size() <= static_cast<size_t>(std::max(0, cfg_.detection_alignment_delay_frames))) continue;
         frame = std::move(alignment_frames.front());
         alignment_frames.pop_front();
         if (frame.empty()) continue;
