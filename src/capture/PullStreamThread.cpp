@@ -48,9 +48,9 @@ static bool rga_resize_fd(int src_fd, int src_stride, int src_vstride, int dst_f
 
 PullStreamThread::PullStreamThread(const PullStreamConfig& cfg,
                                  BlockingQueue<Frame>& enc_queue,
-                                 BlockingQueue<Frame>& infer_queue,
+                                 std::function<bool(Frame)> submit_inference,
                                  std::shared_ptr<FrameBufferPool> frame_pool)
-    : cfg_(cfg), enc_queue_(enc_queue), infer_queue_(infer_queue),
+    : cfg_(cfg), enc_queue_(enc_queue), submit_inference_(std::move(submit_inference)),
       frame_pool_(std::move(frame_pool)) {}//这里的目的是将形参中shared_ptr的所有权给到frame_pool_，这样缓冲区的引用计数就不会在函数结束时减少，从而避免缓冲区被提前释放。
 
 PullStreamThread::~PullStreamThread() {
@@ -90,8 +90,8 @@ void PullStreamThread::run() {
     uint64_t decoded_frames = 0;
     uint64_t enc_pushed = 0;
     uint64_t enc_dropped = 0;
-    uint64_t infer_pushed = 0;
-    uint64_t infer_dropped = 0;
+    uint64_t infer_submitted = 0;
+    uint64_t infer_rejected = 0;
     uint64_t paced_dropped = 0;
     uint64_t read_us = 0;
     uint64_t read_calls = 0;
@@ -430,12 +430,10 @@ void PullStreamThread::run() {
                         const auto enqueue_started = std::chrono::steady_clock::now();
                         if (enc_queue_.push(frame_obj, 100)) ++enc_pushed; //队列内自带锁，满了最多等待100ms
                         else ++enc_dropped;
-                        size_t replaced = 0;
-                        if (infer_queue_.push_latest(std::move(frame_obj), &replaced)) {
-                            ++infer_pushed;
-                            infer_dropped += replaced;
+                        if (submit_inference_(std::move(frame_obj))) {
+                            ++infer_submitted;
                         } else {
-                            ++infer_dropped;
+                            ++infer_rejected;
                         }
                         enqueue_us += static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
                             std::chrono::steady_clock::now() - enqueue_started).count());
@@ -450,18 +448,18 @@ void PullStreamThread::run() {
                                   << " decoded=" << decoded_frames
                                   << " enc_push=" << enc_pushed
                                   << " enc_drop=" << enc_dropped
-                                  << " infer_push=" << infer_pushed
-                                  << " infer_drop=" << infer_dropped
+                                  << " infer_submit=" << infer_submitted
+                                  << " infer_reject=" << infer_rejected
                                   << " pace_drop=" << paced_dropped
                                   << " read_avg_ms=" << (read_calls == 0 ? 0.0 : read_us / 1000.0 / read_calls)
                                   << " decode_send_avg_ms=" << (decode_send_packets == 0 ? 0.0 : decode_send_us / 1000.0 / decode_send_packets)
                                   << " decode_receive_avg_ms=" << (decode_frames == 0 ? 0.0 : decode_receive_us / 1000.0 / decode_frames)
                                   << " resize_avg_ms=" << (resize_frames == 0 ? 0.0 : resize_us / 1000.0 / resize_frames)
                                   << " enqueue_avg_ms=" << (enqueue_frames == 0 ? 0.0 : enqueue_us / 1000.0 / enqueue_frames)
-                                  << " queues=" << enc_queue_.size() << "/" << infer_queue_.size()
+                                  << " enc_queue=" << enc_queue_.size()
                                   << "\n" << std::flush;
                         decoded_frames = enc_pushed = enc_dropped = 0;
-                        infer_pushed = infer_dropped = paced_dropped = 0;
+                        infer_submitted = infer_rejected = paced_dropped = 0;
                         read_us = read_calls = decode_send_us = decode_send_packets = 0;
                         decode_receive_us = decode_frames = 0;
                         resize_us = resize_frames = enqueue_us = enqueue_frames = 0;

@@ -1,4 +1,4 @@
-#include "infer/InferThread.hpp"
+#include "infer/ChannelInference.hpp"
 #include <fstream>
 #include <stdexcept>
 #include <iostream>
@@ -10,29 +10,25 @@
 using json = nlohmann::json;
 // 只保存引用/配置，不做任何 RKNN 或线程相关的初始化——真正的初始化都推迟到 start()，
 // 这样构造对象本身不会失败，失败（模型加载不了等）统一在 start() 里抛异常处理。
-InferThread::InferThread(const ModelConfig& model_cfg,
+ChannelInference::ChannelInference(const ModelConfig& model_cfg,
                          const DetectionConfig& det_cfg,
-                         BlockingQueue<Frame>& in_queue,
                          BlockingQueue<MqttMessage>& mqtt_queue,
                          const std::string& mqtt_topic,
                          SharedDetections& shared_dets,
                          NpuInferenceSchedulerPtr npu_scheduler)
     : cfg_(model_cfg), det_cfg_(det_cfg),
-      in_queue_(in_queue), mqtt_queue_(mqtt_queue), mqtt_topic_(mqtt_topic), shared_dets_(shared_dets),
+      mqtt_queue_(mqtt_queue), mqtt_topic_(mqtt_topic), shared_dets_(shared_dets),
       npu_scheduler_(std::move(npu_scheduler)) {}
 
 // 析构时兜底调用 stop()，保证即使调用方忘记手动 stop，线程和 RKNN 资源也不会泄漏。
-InferThread::~InferThread() { stop(); }
+ChannelInference::~ChannelInference() { stop(); }
 
-// 由 main 在搭好 Capture/Mqtt/Encode 之后调用一次：
-// 1) load_model() 加载 .rknn 并准备好 NPU 上下文，失败则直接抛异常（main 捕获后退出）；
-// 2) 按model.output_layout构造双输出或Rockchip九输出后处理器；
-// 3) 初始化上报时间戳、置 running_=true，再起 run() 所在的工作线程。
-// 线程起来之后 start() 立即返回，不等待第一帧推理完成。
-void InferThread::start() {
+// 调度模式只注册通道与结果回调；非调度模式初始化模型并启动本地线程。
+// 视频输入必须在 start() 成功后启动。
+void ChannelInference::start() {
     if (npu_scheduler_) {
         if (!npu_scheduler_->is_running()) {
-            throw std::runtime_error("InferThread: NPU scheduler is not running");
+            throw std::runtime_error("ChannelInference: NPU scheduler is not running");
         }
         last_report_time_ = std::chrono::steady_clock::now();
         running_ = true;
@@ -40,10 +36,10 @@ void InferThread::start() {
             {cfg_.channel_id, cfg_.target_infer_fps, cfg_.npu_weight},
             [this](const NpuInferenceResult& result) { on_scheduled_result(result); });
         scheduler_registered_ = true;
-        thread_ = std::thread(&InferThread::run_scheduled, this);
         return;
     }
 
+    in_queue_ = std::make_unique<BlockingQueue<Frame>>(1);
     YoloConfig yolo_cfg;
     yolo_cfg.conf_threshold   = cfg_.conf_threshold;
     yolo_cfg.iou_threshold    = cfg_.iou_threshold;
@@ -55,14 +51,14 @@ void InferThread::start() {
         rockchip_postprocess_ = std::make_unique<RockchipYoloPostprocess>(yolo_cfg);
     } else {
         throw std::runtime_error(
-            "InferThread: unsupported model.output_layout: " + cfg_.output_layout);
+            "ChannelInference: unsupported model.output_layout: " + cfg_.output_layout);
     }
 
-    if (!load_model()) throw std::runtime_error("InferThread: failed to load " + cfg_.path);
+    if (!load_model()) throw std::runtime_error("ChannelInference: failed to load " + cfg_.path);
 
     last_report_time_ = std::chrono::steady_clock::now();
     running_ = true;
-    thread_ = std::thread(&InferThread::run, this);
+    thread_ = std::thread(&ChannelInference::run, this);
 }
 
 
@@ -70,8 +66,9 @@ void InferThread::start() {
 // 然后才释放 RKNN 资源——顺序很重要：线程没退出前不能销毁 ctx_/input_mem_，
 // 否则 run() 里还在用的 NPU 句柄会变成野指针。input_mem_ 必须先于 rknn_destroy(ctx_)
 // 释放（依赖同一个 ctx_）。多次调用是安全的（ctx_/input_mem_ 置空后直接跳过)。
-void InferThread::stop() {
+void ChannelInference::stop() {
     running_ = false;
+    if (in_queue_) in_queue_->close();
     if (thread_.joinable()) thread_.join();
     if (npu_scheduler_ && scheduler_registered_) {
         npu_scheduler_->unregister_channel(cfg_.channel_id);
@@ -82,19 +79,15 @@ void InferThread::stop() {
     if (ctx_)        { rknn_destroy(ctx_); ctx_ = 0; }
 }
 
-void InferThread::run_scheduled() {
-    while (running_) {
-        Frame frame;
-        if (!in_queue_.pop(frame, 200)) continue;
-        Frame fresher;
-        while (in_queue_.pop(fresher, 0)) frame = std::move(fresher);
-        if (!npu_scheduler_->submit(cfg_.channel_id, std::move(frame)) && running_) {
-            std::cerr << "[Infer] scheduler submit rejected channel=" << cfg_.channel_id << "\n";
-        }
+bool ChannelInference::submit(Frame frame) {
+    if (!running_) return false;
+    if (npu_scheduler_) {
+        return npu_scheduler_->submit(cfg_.channel_id, std::move(frame));
     }
+    return in_queue_->push_latest(std::move(frame));
 }
 
-void InferThread::on_scheduled_result(const NpuInferenceResult& result) {
+void ChannelInference::on_scheduled_result(const NpuInferenceResult& result) {
     if (!running_ || !result.success) return;
     shared_dets_.update(result.detections, result.frame_id, result.pts_ms,
                         result.frame_width, result.frame_height);
@@ -127,7 +120,7 @@ void InferThread::on_scheduled_result(const NpuInferenceResult& result) {
 // (c) 预分配 zero-copy 输入用的 NPU DMA 内存并绑定；RGA/CPU 预处理结果
 //     直接写入这块内存，避免再从临时 input_buf memcpy 一次。
 // 任意一步出错就打印日志并返回 false，调用方 start() 会因此抛异常终止启动。
-bool InferThread::load_model() {
+bool ChannelInference::load_model() {
     std::ifstream f(cfg_.path, std::ios::binary | std::ios::ate);
     if (!f) { std::cerr << "Cannot open model: " << cfg_.path << "\n"; return false; }
     size_t size = f.tellg();
@@ -319,7 +312,7 @@ static json summarize_objects(const std::vector<Detection>& dets) {
 // 该类里的最高置信度，输出形如 {"timestamp":..,"objects":[{"label","count","score"},...]}
 // 的 JSON 字符串。这里只做聚合不做节流/去重，节流（report_interval_sec）和
 // 去重（跟 summary_key() 比较）是 run() 调用它之后才做的事。
-std::string InferThread::summarize(const std::vector<Detection>& dets) {
+std::string ChannelInference::summarize(const std::vector<Detection>& dets) {
     json msg;
     msg["channel_id"] = cfg_.channel_id;
     msg["timestamp"] = static_cast<int64_t>(std::time(nullptr));
@@ -328,7 +321,7 @@ std::string InferThread::summarize(const std::vector<Detection>& dets) {
 }
 
 // 生成不含 timestamp 的内容签名，避免仅因上报时间变化而重复推送 MQTT。
-std::string InferThread::summary_key(const std::vector<Detection>& dets) {
+std::string ChannelInference::summary_key(const std::vector<Detection>& dets) {
     return summarize_objects(dets).dump();
 }
 
@@ -343,7 +336,7 @@ std::string InferThread::summary_key(const std::vector<Detection>& dets) {
 //      raw INT8输出并解码成Detection列表，写入shared_dets_供EncodeThread叠框，
 //      并打印各阶段耗时方便定位瓶颈。
 //   4) MQTT上报：按 report_interval_sec 节流，且内容签名相同时不重复推送。
-void InferThread::run() {
+void ChannelInference::run() {
     //step 就是"每隔多少帧做一次真正的 NPU 推理"，用来给推理降频。
     const int step = std::max(1, cfg_.infer_every_n_frames);
     // 预处理目标直接使用 RKNN 输入 DMA 内存，避免每帧再复制约 1.2MB。
@@ -354,12 +347,12 @@ void InferThread::run() {
 
     while (running_) {
         Frame frame;
-        if (!in_queue_.pop(frame, 200)) continue;
+        if (!in_queue_->pop(frame, 200)) continue;
 
         // 丢弃队列中积压的旧帧，始终对最新帧推理
         {
             Frame fresher;
-            while (in_queue_.pop(fresher, 0)) frame = std::move(fresher);
+            while (in_queue_->pop(fresher, 0)) frame = std::move(fresher);
         }
 
         if (frame_idx % step == 0) {
@@ -446,7 +439,7 @@ void InferThread::run() {
                 std::cout << "[TrackStats] channel=" << cfg_.channel_id
                           << " infer_frame=" << frame.frame_id
                           << " infer_pts_ms=" << frame.pts_ms
-                          << " infer_queue=" << in_queue_.size()
+                          << " infer_queue=" << in_queue_->size()
                           << " matched=" << matched << " created=" << created
                           << " lost=" << lost
                           << " reversal_damped_total=" << reversal_damped

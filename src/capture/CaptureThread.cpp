@@ -36,9 +36,9 @@ double fps_from_timeperframe(const v4l2_fract& tpf) {
 
 CaptureThread::CaptureThread(const CameraConfig& cfg,
                              BlockingQueue<Frame>& enc_queue,
-                             BlockingQueue<Frame>& infer_queue,
+                             std::function<bool(Frame)> submit_inference,
                              std::shared_ptr<FrameBufferPool> frame_pool)
-    : cfg_(cfg), enc_queue_(enc_queue), infer_queue_(infer_queue),
+    : cfg_(cfg), enc_queue_(enc_queue), submit_inference_(std::move(submit_inference)),
       frame_pool_(frame_pool ? std::move(frame_pool) : std::make_shared<FrameBufferPool>(4)) {}
 
 CaptureThread::~CaptureThread() {
@@ -112,7 +112,7 @@ void CaptureThread::run() {
         frame.dma_buffer = std::move(output);
         frame.dma_stride = cfg_.width;
         Frame infer_copy = frame;
-        infer_queue_.push_latest(std::move(infer_copy));
+        submit_inference_(std::move(infer_copy));
         enc_queue_.push(std::move(frame), 100);
     }
 }

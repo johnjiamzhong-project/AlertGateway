@@ -10,8 +10,8 @@ YoloPostprocess::YoloPostprocess(const YoloConfig& cfg) : cfg_(cfg) {
         target_set_.insert(c);
 }
 
-// 核心解码函数，InferThread::run() 每次 rknn_run 拿到原始输出后调用一次。
-// box/cls 是 InferThread 里 zero-copy 取出的两路独立量化输出，row-major float32：
+// 核心解码函数，ChannelInference::run() 每次 rknn_run 拿到原始输出后调用一次。
+// box/cls 是 ChannelInference 里 zero-copy 取出的两路独立量化输出，row-major float32：
 //   box[0..3][a]  : 第a个anchor的 cx, cy, w, h，单位是 model_input_size(640) 像素空间
 //   cls[0..79][a] : 第a个anchor对80个COCO类别各自的概率（导出ONNX图里已经过Sigmoid）
 // 处理流程：遍历每个anchor → 取最高分类别 → 按conf_threshold过滤 → 按target_classes过滤

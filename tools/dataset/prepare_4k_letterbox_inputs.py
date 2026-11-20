@@ -2,7 +2,7 @@
 """Materialize exact 640x640 production-letterbox previews for 4K photos.
 
 This does not replace the native-resolution annotation images.  It creates a
-lossless visual copy of the pixel geometry used by InferThread's CPU fallback:
+lossless visual copy of the pixel geometry used by ChannelInference's CPU fallback:
 nearest-neighbour resize, centred padding and BGR/RGB value 114.  The manifest
 records the forward transform needed to map a native-image annotation to model
 coordinates.
@@ -26,7 +26,7 @@ def letterbox_like_infer_thread(image: np.ndarray, size: int) -> tuple[np.ndarra
     left = (size - resized_width) // 2
     top = (size - resized_height) // 2
 
-    # This matches resize_rgb_letterbox() in InferThread.cpp exactly:
+    # This matches resize_rgb_letterbox() in ChannelInference.cpp exactly:
     # source coordinate = destination coordinate * source / resized dimension.
     source_x = np.arange(resized_width, dtype=np.int64) * source_width // resized_width
     source_y = np.arange(resized_height, dtype=np.int64) * source_height // resized_height
@@ -98,7 +98,7 @@ def main() -> int:
         writer.writeheader()
         writer.writerows(rows)
     (output / "README.txt").write_text(
-        "These are lossless 640x640 previews matching InferThread.cpp CPU letterbox geometry.\n"
+        "These are lossless 640x640 previews matching ChannelInference.cpp CPU letterbox geometry.\n"
         "Annotate native 4K images in preprocessed/landscape_16x9/images instead.\n"
         "Use letterbox_manifest.csv to transform native coordinates if model-space coordinates are needed.\n",
         encoding="utf-8",
@@ -106,7 +106,7 @@ def main() -> int:
     print(f"source={source}")
     print(f"output={output}")
     print(f"images={len(rows)} size={args.size} format=png")
-    print("geometry=InferThread.cpp nearest-neighbour + centred BGR(114,114,114) padding")
+    print("geometry=ChannelInference.cpp nearest-neighbour + centred BGR(114,114,114) padding")
     return 0
 
 

@@ -10,7 +10,7 @@
 #include <vector>
 
 #include "im2d.h"
-#include "infer/InferThread.hpp"
+#include "infer/ChannelInference.hpp"
 #include "infer/RockchipYoloPostprocess.hpp"
 #include "infer/YoloPostprocess.hpp"
 #include "rga.h"

@@ -1,5 +1,6 @@
 #pragma once
 #include <string>
+#include <functional>
 #include <thread>
 #include <atomic>
 #include "common/BlockingQueue.hpp"
@@ -23,16 +24,14 @@ struct PullStreamConfig {
 // PullStreamThread：实现 IVideoSource 接口的拉流线程。
 //
 // 使用 FFmpeg 从 SRS 等服务器拉取 H.264/H.265 码流，通过 Rockchip MPP 硬解码为图像，
-// 然后通过 RGA 缩放或直接复用 NV12 DMA buffer 后填入队列，驱动下游 InferThread 与 EncodeThread。
+// 然后通过 RGA 缩放或直接复用 NV12 DMA buffer 后填入队列，驱动下游 ChannelInference 与 EncodeThread。
 //
-// 队列投递规则与 CaptureThread 一致：
-//   enc_queue  — 阻塞投递，平滑背压，避免漏帧
-//   infer_queue — 非阻塞投递（timeout=0），当推理线程繁忙时直接丢弃，始终推理最新帧
+// 编码队列投递最多等待 100ms；推理通过回调提交，接收方保留最新帧。
 class PullStreamThread : public IVideoSource {
 public:
     PullStreamThread(const PullStreamConfig& cfg,
                      BlockingQueue<Frame>& enc_queue,
-                     BlockingQueue<Frame>& infer_queue,
+                     std::function<bool(Frame)> submit_inference,
                      std::shared_ptr<FrameBufferPool> frame_pool);
     ~PullStreamThread();
 
@@ -48,7 +47,7 @@ private:
 
     PullStreamConfig        cfg_;
     BlockingQueue<Frame>&   enc_queue_;    // 投递给 EncodeThread
-    BlockingQueue<Frame>&   infer_queue_;  // 投递给 InferThread（丢帧）
+    std::function<bool(Frame)> submit_inference_;  // 在视频输入线程中提交帧。
     std::shared_ptr<FrameBufferPool> frame_pool_;
     MppBufferGroup output_buffer_group_ = nullptr;
     std::thread             thread_;

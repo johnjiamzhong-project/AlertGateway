@@ -255,18 +255,20 @@ void ChannelPipeline::build() {
     const auto mqtt_topic = mqtt.at("topic").get<std::string>();
 
     enc_queue_ = std::make_unique<BlockingQueue<Frame>>(1);
-    infer_queue_ = std::make_unique<BlockingQueue<Frame>>(1);
     stream_queue_ = std::make_unique<BlockingQueue<EncodedPacket>>(2);
     frame_pool_ = std::make_shared<FrameBufferPool>(4);
     shared_dets_ = std::make_unique<SharedDetections>(tracker_config_from(model_cfg));
+    inference_ = std::make_unique<ChannelInference>(model_cfg, detection_cfg,
+                                                   mqtt_queue_, mqtt_topic, *shared_dets_,
+                                                   npu_scheduler_);
+    auto submit_inference = [this](Frame frame) {
+        return inference_->submit(std::move(frame));
+    };
     if (source_type == "pull_stream") {
-        video_source_ = std::make_unique<PullStreamThread>(pull_cfg, *enc_queue_, *infer_queue_, frame_pool_);
+        video_source_ = std::make_unique<PullStreamThread>(pull_cfg, *enc_queue_, submit_inference, frame_pool_);
     } else {
-        video_source_ = std::make_unique<CaptureThread>(camera_cfg, *enc_queue_, *infer_queue_, frame_pool_);
+        video_source_ = std::make_unique<CaptureThread>(camera_cfg, *enc_queue_, submit_inference, frame_pool_);
     }
-    infer_ = std::make_unique<InferThread>(model_cfg, detection_cfg,
-                                           *infer_queue_, mqtt_queue_, mqtt_topic, *shared_dets_,
-                                           npu_scheduler_);
     encoder_ = std::make_unique<EncodeThread>(encode_cfg, *enc_queue_, *stream_queue_, *shared_dets_);
     streamer_ = std::make_unique<StreamThread>(stream_cfg, *stream_queue_);
 }
@@ -279,7 +281,7 @@ void ChannelPipeline::start() {
         std::cout << "[ChannelPipeline] starting channel=" << channel_id_ << "\n" << std::flush;
         streamer_->start();
         encoder_->start();
-        infer_->start();
+        inference_->start();
         video_source_->start();
         source_started_ = true;
     } catch (...) {
@@ -299,9 +301,8 @@ void ChannelPipeline::stop() {
     stop_source();
     stopped_ = true;
     if (enc_queue_) enc_queue_->close();
-    if (infer_queue_) infer_queue_->close();
     if (encoder_) encoder_->stop();
-    if (infer_) infer_->stop();
+    if (inference_) inference_->stop();
     if (stream_queue_) stream_queue_->close();
     if (streamer_) streamer_->stop();
     std::cout << "[ChannelPipeline] stopped channel=" << channel_id_ << "\n" << std::flush;

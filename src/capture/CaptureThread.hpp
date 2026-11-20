@@ -1,5 +1,6 @@
 #pragma once
 #include <string>
+#include <functional>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -29,7 +30,7 @@ class CaptureThread : public IVideoSource {
 public:
     CaptureThread(const CameraConfig& cfg,
                   BlockingQueue<Frame>& enc_queue,
-                  BlockingQueue<Frame>& infer_queue,
+                  std::function<bool(Frame)> submit_inference,
                   std::shared_ptr<FrameBufferPool> frame_pool = nullptr);
     ~CaptureThread();
 
@@ -62,7 +63,7 @@ private:
     MppBufferGroup output_buffer_group_ = nullptr;
     CameraConfig            cfg_;
     BlockingQueue<Frame>&   enc_queue_;    // 每帧必达 → EncodeThread
-    BlockingQueue<Frame>&   infer_queue_;  // 尽力投递 → InferThread（可丢帧）
+    std::function<bool(Frame)> submit_inference_;  // 在视频输入线程中提交帧。
     std::shared_ptr<FrameBufferPool> frame_pool_;
     std::thread             thread_;
     std::atomic<bool>       running_{false};

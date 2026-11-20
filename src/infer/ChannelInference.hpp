@@ -60,20 +60,21 @@ struct ModelConfig {
 struct DetectionConfig {
     int report_interval_sec = 1;
 };
-class InferThread {
+// 每路推理状态与结果处理；仅非调度模式持有本地队列和工作线程。
+class ChannelInference {
 public:
-    InferThread(const ModelConfig& model_cfg, const DetectionConfig& det_cfg,
-                BlockingQueue<Frame>& in_queue,
+    ChannelInference(const ModelConfig& model_cfg, const DetectionConfig& det_cfg,
                 BlockingQueue<MqttMessage>& mqtt_queue,
                 const std::string& mqtt_topic,
                 SharedDetections& shared_dets,
                 NpuInferenceSchedulerPtr npu_scheduler = nullptr);
-    ~InferThread();
+    ~ChannelInference();
     void start();
     void stop();
+    // 视频输入线程调用；停止视频输入后再调用 stop()。
+    bool submit(Frame frame);
 private:
     void run();
-    void run_scheduled();
     void on_scheduled_result(const NpuInferenceResult& result);
     bool load_model();
     std::string summarize(const std::vector<Detection>& dets);
@@ -81,11 +82,11 @@ private:
 
     ModelConfig cfg_;
     DetectionConfig det_cfg_;
-    BlockingQueue<Frame>& in_queue_;
+    std::unique_ptr<BlockingQueue<Frame>> in_queue_;
     BlockingQueue<MqttMessage>& mqtt_queue_;
     std::string mqtt_topic_;
     SharedDetections& shared_dets_;
-    // P0 仅完成依赖注入；P2 会把 RKNN 生命周期迁移到该进程级对象。
+    // 调度模式的模型和工作线程由共享调度器持有。
     NpuInferenceSchedulerPtr npu_scheduler_;
     bool scheduler_registered_ = false;
     std::thread thread_;

@@ -22,7 +22,7 @@ static std::string get_display_label(const std::string& label) {
     return label;
 }
 
-// 只保存引用/配置，不做MPP初始化——跟 InferThread 一样，真正的初始化推迟到 start()，
+// 只保存引用/配置，不做MPP初始化——跟 ChannelInference 一样，真正的初始化推迟到 start()，
 // 失败统一在 start() 里抛异常处理。
 EncodeThread::EncodeThread(const EncodeConfig& cfg,
                            BlockingQueue<Frame>& in_queue,
@@ -480,7 +480,7 @@ void EncodeThread::draw_detection_label_nv12(uint8_t* nv12, int w, int h,
 // 编码线程主循环，start() 起的线程跑的就是这个函数，running_ 为 false 时退出。
 // 每轮流程：
 //   1) 从 in_queue_ 阻塞取一帧（200ms超时，超时则continue重新检查running_）。
-//      跟 InferThread 不同，这里不排空积压帧——enc_queue 容量只有1，本身就形成背压，
+//      跟 ChannelInference 不同，这里不排空积压帧——enc_queue 容量只有1，本身就形成背压，
 //      没有"攒帧"的空间，按顺序逐帧编码才能保证视频流畅不丢帧。
 //   2) 校验上游的紧凑 NV12 DMA buffer，共享源图像只读。
 //   3) 有检测框时通过 RGA 创建独立副本，在 CPU 同步访问区间内绘制。

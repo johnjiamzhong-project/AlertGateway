@@ -68,7 +68,7 @@ set(SOURCES
     src/capture/PullStreamThread.cpp
     src/infer/NpuInferenceScheduler.cpp
     src/infer/RknnNpuExecutor.cpp
-    src/infer/InferThread.cpp
+    src/infer/ChannelInference.cpp
     src/infer/RockchipYoloPostprocess.cpp
     src/infer/YoloPostprocess.cpp
     src/encode/EncodeThread.cpp
@@ -142,14 +142,14 @@ if(BUILD_RKNN_BENCHMARK)
     target_compile_options(rknn_benchmark PRIVATE -g -O2)
 endif()
 
-# Camera + production InferThread smoke test without RTMP/MQTT dependencies.
+# Camera + production ChannelInference smoke test without RTMP/MQTT dependencies.
 option(BUILD_INFER_CAMERA_SMOKE "Build the camera inference smoke test" OFF)
 if(BUILD_INFER_CAMERA_SMOKE)
     add_executable(infer_camera_smoke
         tools/benchmark/infer_camera_smoke.cpp
         src/capture/CaptureThread.cpp
         src/infer/NpuInferenceScheduler.cpp
-        src/infer/InferThread.cpp
+        src/infer/ChannelInference.cpp
         src/infer/RockchipYoloPostprocess.cpp
         src/infer/YoloPostprocess.cpp
     )

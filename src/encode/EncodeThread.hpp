@@ -24,7 +24,7 @@ struct EncodeConfig {
 };
 
 // 编码线程：取 NV12 DMA 帧 → 叠最新检测框 → MPP硬编码H.264 → 写EncodedPacket队列。
-// 跟 InferThread 分开是为了让编码帧率不被NPU推理速度(~40ms/帧)拖累，
+// 跟 ChannelInference 分开是为了让编码帧率不被NPU推理速度(~40ms/帧)拖累，
 // 检测框通过 shared_dets_ 这个"覆盖式共享区"读最新结果，不走队列、不等待推理完成。
 class EncodeThread {
 public:
@@ -74,7 +74,7 @@ private:
     EncodeConfig                  cfg_;
     BlockingQueue<Frame>&         in_queue_;
     BlockingQueue<EncodedPacket>& out_queue_;
-    SharedDetections&             shared_dets_;  // 读最新检测框用，写端是 InferThread
+    SharedDetections&             shared_dets_;  // 读最新检测框用，写端是 ChannelInference
     std::thread                   thread_;
     std::atomic<bool>             running_{false};
 

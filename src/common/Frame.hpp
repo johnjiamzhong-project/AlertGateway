@@ -77,7 +77,7 @@ enum class PixelFormat {
 };
 
 
-// 单个目标的检测结果。由 InferThread 通过 YoloPostprocess 生成，
+// 单个目标的检测结果。由 ChannelInference 通过 YoloPostprocess 生成，
 // 存入 Frame::detections 或 SharedDetections，供 EncodeThread 叠框使用。
 struct Detection {
     float x1, y1, x2, y2;  // 检测框在原始帧分辨率下的像素坐标（左上/右下角）
@@ -86,7 +86,7 @@ struct Detection {
     float score;            // 置信度（0~1）
 };
 
-// 一帧画面的完整载体，在 CaptureThread → InferThread / EncodeThread 之间流转。
+// 一帧画面的完整载体，在 CaptureThread → ChannelInference / EncodeThread 之间流转。
 // raw_data 由 V4L2 mmap 拷贝填入；其底层存储在编码/推理队列间共享；rgb_data 由 EncodeThread 在 YUYV→NV12
 // 转换过程中顺带生成，供调试或未来扩展使用（当前叠框直接在 NV12 上操作）。
 struct Frame {
@@ -98,7 +98,7 @@ struct Frame {
     uint64_t frame_id    = 0;           // 源帧单调序号，同一画面送入编码/推理队列时保持一致
     int64_t pts_ms       = 0;           // 源视频媒体时间戳（ms），用于框与视频对齐
     int64_t timestamp_ms = 0;           // 采集墙上时钟时间戳（ms），用于 MQTT/事件
-    std::vector<Detection> detections;  // 本帧的推理结果，由 InferThread 写入
+    std::vector<Detection> detections;  // 本帧的推理结果，由 ChannelInference 写入
     PixelFormat pixel_format = PixelFormat::YUYV; // 像素格式，默认 YUYV
     int dma_stride = 0;                    // dma_buffer 的水平 stride；0 表示使用 width
 
