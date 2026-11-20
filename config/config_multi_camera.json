@@ -84,8 +84,7 @@
         "rtmp_url": "rtmp://10.34.1.251:1935/live/multi_result_1"
       },
       "mqtt": {
-        "topic": "desk/multi/1",
-        "client_id": "AG-multi-1"
+        "topic": "desk/multi/1"
       }
     },
     {
@@ -105,8 +104,7 @@
         "rtmp_url": "rtmp://10.34.1.251:1935/live/multi_result_2"
       },
       "mqtt": {
-        "topic": "desk/multi/2",
-        "client_id": "AG-multi-2"
+        "topic": "desk/multi/2"
       }
     },
     {
@@ -126,8 +124,7 @@
         "rtmp_url": "rtmp://10.34.1.251:1935/live/multi_result_3"
       },
       "mqtt": {
-        "topic": "desk/multi/3",
-        "client_id": "AG-multi-3"
+        "topic": "desk/multi/3"
       }
     },
     {
@@ -147,8 +144,7 @@
         "rtmp_url": "rtmp://10.34.1.251:1935/live/multi_result_4"
       },
       "mqtt": {
-        "topic": "desk/multi/4",
-        "client_id": "AG-multi-4"
+        "topic": "desk/multi/4"
       }
     }
   ]

@@ -13,11 +13,12 @@ using json = nlohmann::json;
 InferThread::InferThread(const ModelConfig& model_cfg,
                          const DetectionConfig& det_cfg,
                          BlockingQueue<Frame>& in_queue,
-                         BlockingQueue<std::string>& mqtt_queue,
+                         BlockingQueue<MqttMessage>& mqtt_queue,
+                         const std::string& mqtt_topic,
                          SharedDetections& shared_dets,
                          NpuInferenceSchedulerPtr npu_scheduler)
     : cfg_(model_cfg), det_cfg_(det_cfg),
-      in_queue_(in_queue), mqtt_queue_(mqtt_queue), shared_dets_(shared_dets),
+      in_queue_(in_queue), mqtt_queue_(mqtt_queue), mqtt_topic_(mqtt_topic), shared_dets_(shared_dets),
       npu_scheduler_(std::move(npu_scheduler)) {}
 
 // 析构时兜底调用 stop()，保证即使调用方忘记手动 stop，线程和 RKNN 资源也不会泄漏。
@@ -115,7 +116,7 @@ void InferThread::on_scheduled_result(const NpuInferenceResult& result) {
     const std::string key = summary_key(result.detections);
     if (key != last_summary_key_) {
         last_summary_key_ = key;
-        mqtt_queue_.push(summarize(result.detections), 100);
+        mqtt_queue_.push({cfg_.channel_id, mqtt_topic_, summarize(result.detections)}, 100);
     }
 }
 
@@ -462,7 +463,7 @@ void InferThread::run() {
             std::string key = summary_key(last_detections);
             if (key != last_summary_key_) {
                 last_summary_key_ = key;
-                mqtt_queue_.push(summarize(last_detections), 100);
+                mqtt_queue_.push({cfg_.channel_id, mqtt_topic_, summarize(last_detections)}, 100);
             }
         }
     }

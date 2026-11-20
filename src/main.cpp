@@ -21,6 +21,7 @@ extern "C" {
 #include "app/ChannelPipeline.hpp"
 #include "infer/NpuInferenceScheduler.hpp"
 #include "infer/RknnNpuExecutor.hpp"
+#include "mqtt/MqttThread.hpp"
 
 using json = nlohmann::json;
 
@@ -140,6 +141,25 @@ void validate_output_topology(const std::vector<NormalizedChannel>& channels, bo
     }
 }
 
+MqttConfig parse_shared_mqtt_config(const json& root_config,
+                                    const std::vector<NormalizedChannel>& channels) {
+    const auto& mqtt = root_config.at("mqtt");
+    MqttConfig config;
+    config.broker = mqtt.at("broker").get<std::string>();
+    config.port = mqtt.at("port").get<int>();
+    config.client_id = mqtt.contains("client_id")
+        ? mqtt.at("client_id").get<std::string>()
+        : channels.front().config.at("mqtt").at("client_id").get<std::string>();
+    for (const auto& channel : channels) {
+        const auto& effective = channel.config.at("mqtt");
+        if (effective.at("broker").get<std::string>() != config.broker ||
+            effective.at("port").get<int>() != config.port) {
+            throw std::runtime_error("Config error: shared MQTT requires the same broker and port for channel " + channel.id);
+        }
+    }
+    return config;
+}
+
 NpuSchedulerConfig parse_npu_scheduler_config(const json& root_config) {
     const json scheduler = root_config.value("npu_scheduler", json::object());
     if (!scheduler.is_object()) {
@@ -246,6 +266,8 @@ int main(int argc, char* argv[]) {
         const NpuSchedulerConfig scheduler_config = parse_npu_scheduler_config(root_config);
         validate_npu_scheduler_config(scheduler_config, channels);
 
+        const MqttConfig mqtt_config = parse_shared_mqtt_config(root_config, channels);
+
         std::cout << "[Config] channels=" << channels.size() << "\n";
         FFmpegNetworkGuard ffmpeg_network;
         std::vector<std::shared_ptr<RknnNpuExecutor>> npu_executors;
@@ -272,17 +294,20 @@ int main(int argc, char* argv[]) {
                       << "\n";
         }
 
+        BlockingQueue<MqttMessage> mqtt_queue(16 * channels.size());
+        MqttThread mqtter(mqtt_config, mqtt_queue);
         std::vector<std::unique_ptr<ChannelPipeline>> pipelines;
         pipelines.reserve(channels.size());
         for (const auto& channel : channels) {
             std::cout << "[Config] channel=" << channel.id << "\n";
-            pipelines.push_back(std::make_unique<ChannelPipeline>(channel.id, channel.config, npu_scheduler));
+            pipelines.push_back(std::make_unique<ChannelPipeline>(channel.id, channel.config, mqtt_queue, npu_scheduler));
         }
 
         std::signal(SIGINT, on_signal);
         std::signal(SIGTERM, on_signal);
 
         try {
+            mqtter.start();
             for (auto& pipeline : pipelines) {
                 pipeline->start();
             }
@@ -291,6 +316,7 @@ int main(int argc, char* argv[]) {
                 (*it)->stop();
             }
             if (npu_scheduler) npu_scheduler->stop();
+            mqtter.stop();
             for (auto& executor : npu_executors) executor->stop();
             throw;
         }
@@ -309,6 +335,7 @@ int main(int argc, char* argv[]) {
             (*it)->stop();
         }
         if (npu_scheduler) npu_scheduler->stop();
+        mqtter.stop();
         for (auto& executor : npu_executors) executor->stop();
         std::cout << "Done.\n";
         return 0;

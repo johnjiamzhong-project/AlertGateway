@@ -2,6 +2,12 @@
 
 记录格式约定:核心一句话 / 要点N / 注意事项 / 代码位置参考
 
+## 共享发布线程
+
+MQTT 由 main 持有一个 MqttThread、一个客户端连接和一个共享队列，各通道仅向队列投递 `{channel_id, topic, payload}`。队列容量为 16 × 通道数；单路停止不会关闭共享队列，所有生产者停止后才停止 MQTT。四路 global_pool 模式的应用线程由 24 个减为 21 个，不含库内部线程。
+
+连接使用顶层 mqtt.broker、port、client_id，各通道保留自己的 topic。旧配置缺少顶层 client_id 时取首路有效 client_id；其他通道 client_id 不再用于连接。各路 Broker、端口必须一致。仍使用 QoS 0、非 retained，不保证退出时清空待发消息，也不增加初始连接失败重试。
+
 ## 核心一句话
 StreamThread(RTMP) 和 MqttThread 面对"连不上/断开"这件事,走的是两种完全不同的设计:StreamThread 自己手写了完整的重连循环(BUG-008 修复的三层逻辑),MqttThread 把重连完全交给 paho 库的 `automatic_reconnect` 选项处理——这个差异背后是两个功能在系统里的优先级不同,但也带来一个值得讲清楚的边界:库自带的自动重连只覆盖"连上之后断开",不覆盖"启动时第一次连接就失败"。
 

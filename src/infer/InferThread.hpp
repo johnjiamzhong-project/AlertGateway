@@ -10,6 +10,7 @@
 #include "rga.h"
 #include "common/BlockingQueue.hpp"
 #include "common/Frame.hpp"
+#include "common/MqttMessage.hpp"
 #include "common/SharedDetections.hpp"
 #include "infer/RockchipYoloPostprocess.hpp"
 #include "infer/YoloPostprocess.hpp"
@@ -63,7 +64,8 @@ class InferThread {
 public:
     InferThread(const ModelConfig& model_cfg, const DetectionConfig& det_cfg,
                 BlockingQueue<Frame>& in_queue,
-                BlockingQueue<std::string>& mqtt_queue,
+                BlockingQueue<MqttMessage>& mqtt_queue,
+                const std::string& mqtt_topic,
                 SharedDetections& shared_dets,
                 NpuInferenceSchedulerPtr npu_scheduler = nullptr);
     ~InferThread();
@@ -80,7 +82,8 @@ private:
     ModelConfig cfg_;
     DetectionConfig det_cfg_;
     BlockingQueue<Frame>& in_queue_;
-    BlockingQueue<std::string>& mqtt_queue_;
+    BlockingQueue<MqttMessage>& mqtt_queue_;
+    std::string mqtt_topic_;
     SharedDetections& shared_dets_;
     // P0 仅完成依赖注入；P2 会把 RKNN 生命周期迁移到该进程级对象。
     NpuInferenceSchedulerPtr npu_scheduler_;

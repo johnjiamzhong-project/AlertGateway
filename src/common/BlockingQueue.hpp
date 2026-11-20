@@ -10,7 +10,7 @@
 //   enc_queue(1)    — 采集→编码，容量=1 形成背压，防止采集过快堆积
 //   infer_queue(2)  — 采集→推理，push 用 timeout=0（非阻塞），推理忙时直接丢帧
 //   stream_queue(2) — 编码→推流，容量=2 平滑编码抖动（~137ms 缓冲）
-//   mqtt_queue(16)  — 推理→MQTT，容量大避免 MQTT 网络延迟反压推理线程
+//   mqtt_queue(16 × 通道数) — 各路推理→共享 MQTT，满时入队最多等待 100ms
 //
 // close() 后所有阻塞的 push/pop 立即返回 false，线程可据此退出循环。
 template<typename T>

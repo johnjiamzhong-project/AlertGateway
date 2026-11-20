@@ -1,7 +1,7 @@
 #include "mqtt/MqttThread.hpp"
 #include <iostream>
 
-MqttThread::MqttThread(const MqttConfig& cfg, BlockingQueue<std::string>& in_queue)
+MqttThread::MqttThread(const MqttConfig& cfg, BlockingQueue<MqttMessage>& in_queue)
     : cfg_(cfg), in_queue_(in_queue) {}
 
 MqttThread::~MqttThread() { stop(); }
@@ -13,6 +13,7 @@ void MqttThread::start() {
 
 void MqttThread::stop() {
     running_ = false;
+    in_queue_.close();
     if (thread_.joinable()) thread_.join();
 }
 
@@ -28,22 +29,22 @@ void MqttThread::run() {
 
     try {
         client.connect(opts)->wait();
-        std::cout << "[channel=" << cfg_.channel_id << "] MqttThread: connected to "
+        std::cout << "[MqttThread] connected to "
                   << server_uri << "\n";
     } catch (const std::exception& e) {
-        std::cerr << "[channel=" << cfg_.channel_id << "] MqttThread: connect failed: "
+        std::cerr << "[MqttThread] connect failed: "
                   << e.what() << "\n";
         return;
     }
 
     while (running_) {
-        std::string payload;
-        if (!in_queue_.pop(payload, 500)) continue;
+        MqttMessage message;
+        if (!in_queue_.pop(message, 500)) continue;
 
         try {
-            client.publish(cfg_.topic, payload, 0, false)->wait();
+            client.publish(message.topic, message.payload, 0, false)->wait();
         } catch (const std::exception& e) {
-            std::cerr << "[channel=" << cfg_.channel_id << "] MqttThread: publish failed: "
+            std::cerr << "[channel=" << message.channel_id << "] MqttThread: publish failed: "
                       << e.what() << "\n";
         }
     }

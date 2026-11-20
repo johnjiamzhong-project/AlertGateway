@@ -84,9 +84,10 @@ void validate_model_config(const ModelConfig& model) {
 }  // namespace
 
 ChannelPipeline::ChannelPipeline(std::string channel_id, json config,
+                                 BlockingQueue<MqttMessage>& mqtt_queue,
                                  NpuInferenceSchedulerPtr npu_scheduler)
     : channel_id_(std::move(channel_id)), config_(std::move(config)),
-      npu_scheduler_(std::move(npu_scheduler)) {
+      npu_scheduler_(std::move(npu_scheduler)), mqtt_queue_(mqtt_queue) {
     build();
 }
 
@@ -251,17 +252,11 @@ void ChannelPipeline::build() {
     stream_cfg.fps = source_fps;
 
     const auto& mqtt = config_.at("mqtt");
-    MqttConfig mqtt_cfg{};
-    mqtt_cfg.channel_id = channel_id_;
-    mqtt_cfg.broker = mqtt.at("broker").get<std::string>();
-    mqtt_cfg.port = mqtt.at("port").get<int>();
-    mqtt_cfg.topic = mqtt.at("topic").get<std::string>();
-    mqtt_cfg.client_id = mqtt.at("client_id").get<std::string>();
+    const auto mqtt_topic = mqtt.at("topic").get<std::string>();
 
     enc_queue_ = std::make_unique<BlockingQueue<Frame>>(1);
     infer_queue_ = std::make_unique<BlockingQueue<Frame>>(1);
     stream_queue_ = std::make_unique<BlockingQueue<EncodedPacket>>(2);
-    mqtt_queue_ = std::make_unique<BlockingQueue<std::string>>(16);
     frame_pool_ = std::make_shared<FrameBufferPool>(4);
     shared_dets_ = std::make_unique<SharedDetections>(tracker_config_from(model_cfg));
     if (source_type == "pull_stream") {
@@ -270,11 +265,10 @@ void ChannelPipeline::build() {
         video_source_ = std::make_unique<CaptureThread>(camera_cfg, *enc_queue_, *infer_queue_, frame_pool_);
     }
     infer_ = std::make_unique<InferThread>(model_cfg, detection_cfg,
-                                           *infer_queue_, *mqtt_queue_, *shared_dets_,
+                                           *infer_queue_, mqtt_queue_, mqtt_topic, *shared_dets_,
                                            npu_scheduler_);
     encoder_ = std::make_unique<EncodeThread>(encode_cfg, *enc_queue_, *stream_queue_, *shared_dets_);
     streamer_ = std::make_unique<StreamThread>(stream_cfg, *stream_queue_);
-    mqtter_ = std::make_unique<MqttThread>(mqtt_cfg, *mqtt_queue_);
 }
 
 void ChannelPipeline::start() {
@@ -283,7 +277,6 @@ void ChannelPipeline::start() {
     }
     try {
         std::cout << "[ChannelPipeline] starting channel=" << channel_id_ << "\n" << std::flush;
-        mqtter_->start();
         streamer_->start();
         encoder_->start();
         infer_->start();
@@ -311,7 +304,5 @@ void ChannelPipeline::stop() {
     if (infer_) infer_->stop();
     if (stream_queue_) stream_queue_->close();
     if (streamer_) streamer_->stop();
-    if (mqtt_queue_) mqtt_queue_->close();
-    if (mqtter_) mqtter_->stop();
     std::cout << "[ChannelPipeline] stopped channel=" << channel_id_ << "\n" << std::flush;
 }

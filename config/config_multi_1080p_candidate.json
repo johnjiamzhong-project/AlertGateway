@@ -46,7 +46,8 @@
   },
   "mqtt": {
     "broker": "192.168.0.168",
-    "port": 1883
+    "port": 1883,
+    "client_id": "AlertGateway-dual-a"
   },
   "channels": [
     {
@@ -64,8 +65,7 @@
         "rtmp_url": "rtmp://192.168.0.168/live/alertgateway_channel_1"
       },
       "mqtt": {
-        "topic": "desk/dual/a",
-        "client_id": "AlertGateway-dual-a"
+        "topic": "desk/dual/a"
       }
     },
     {
@@ -83,8 +83,7 @@
         "rtmp_url": "rtmp://192.168.0.168/live/alertgateway_channel_2"
       },
       "mqtt": {
-        "topic": "desk/dual/b",
-        "client_id": "AlertGateway-dual-b"
+        "topic": "desk/dual/b"
       }
     }
   ]

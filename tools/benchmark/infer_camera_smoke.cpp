@@ -68,18 +68,18 @@ int main(int argc, char** argv) {
 
         BlockingQueue<Frame> enc_queue(1);
         BlockingQueue<Frame> infer_queue(2);
-        BlockingQueue<std::string> mqtt_queue(16);
+        BlockingQueue<MqttMessage> mqtt_queue(16);
         SharedDetections shared_detections;
         CaptureThread capture(camera, enc_queue, infer_queue);
         InferThread infer(model, detection, infer_queue, mqtt_queue,
-                          shared_detections);
+                          cfg.at("mqtt").at("topic").get<std::string>(), shared_detections);
 
         std::atomic<bool> drain_running{true};
         std::thread drain_thread([&] {
             while (drain_running) {
                 Frame frame;
                 enc_queue.pop(frame, 50);
-                std::string message;
+                MqttMessage message;
                 mqtt_queue.pop(message, 0);
             }
         });
