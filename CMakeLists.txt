@@ -1,6 +1,11 @@
 cmake_minimum_required(VERSION 3.16)
 project(AlertGateway CXX)
 
+# Default to an optimized build with debug information for perf analysis.
+if(NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "Build type" FORCE)
+endif()
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
@@ -77,6 +82,10 @@ set(SOURCES
 )
 
 add_executable(AlertGateway ${SOURCES})
+# Keep frame pointers for perf call-stack sampling in profiling builds.
+target_compile_options(AlertGateway PRIVATE
+    "$<$<AND:$<CONFIG:RelWithDebInfo>,$<CXX_COMPILER_ID:GNU,Clang>>:-fno-omit-frame-pointer>"
+)
 set_target_properties(AlertGateway PROPERTIES SKIP_BUILD_RPATH TRUE)
 
 target_include_directories(AlertGateway PRIVATE ${CMAKE_SOURCE_DIR}/src)

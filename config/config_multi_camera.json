@@ -34,7 +34,7 @@
     "track_global_motion_center_filter": false,
     "track_global_motion_smoothing_alpha": 0.25,
     "track_global_motion_min_tracks": 3,
-    "target_infer_fps": 7
+    "target_infer_fps": 30
   },
   "detection": {
     "target_classes": [

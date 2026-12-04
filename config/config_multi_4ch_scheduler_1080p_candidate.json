@@ -11,7 +11,7 @@
     "output_layout": "rockchip_dfl",
     "conf_threshold": 0.25,
     "iou_threshold": 0.45,
-    "target_infer_fps": 7,
+    "target_infer_fps": 30,
     "npu_weight": 1
   },
   "detection": {
